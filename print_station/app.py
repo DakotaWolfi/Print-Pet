@@ -197,6 +197,21 @@ def make_ticket(name, message, conf, details=None, ticket_id=None, issued_at=Non
     return "\n".join(lines).encode("ascii")
 
 
+def guard_raster_pixels(dots):
+    """Neutralize embedded Epson real-time command prefixes in bitmap data.
+
+    Only changes pixel bytes, never ESC/POS framing or dimensions.
+    A legacy GS v 0 fallback; protected graphics are preferable.
+    """
+    dots=bytearray(dots)
+    for i in range(len(dots)-1):
+        if dots[i]==0x10 and dots[i+1] in (4,5,20):
+            dots[i]=0
+    if dots and dots[-1]==0x10:
+        dots[-1]=0
+    return bytes(dots)
+
+
 def raster_image_block(png_b64, max_width=384):
     """Decode a strictly limited PNG and emit Epson GS v 0 raster bytes."""
     from PIL import Image, ImageOps, UnidentifiedImageError
@@ -218,7 +233,7 @@ def raster_image_block(png_b64, max_width=384):
             for x in range(w):
                 if px[x,y] == 0:
                     dots[y*stride+x//8] |= 0x80 >> (x%8)
-        return bytes([27,97,1,29,118,48,0,stride&255,stride>>8,h&255,h>>8])+dots+b"\n"+bytes([27,97,0])
+        return bytes([27,97,1,29,118,48,0,stride&255,stride>>8,h&255,h>>8])+guard_raster_pixels(dots)+b"\n"+bytes([27,97,0])
     except (OSError, ValueError, UnidentifiedImageError) as exc:
         raise ValueError("Invalid custom receipt PNG") from exc
 
@@ -494,7 +509,7 @@ def raster_logo(path, max_width):
                 data[y * row_bytes + x // 8] |= 0x80 >> (x % 8)
     return (bytes([27, 97, 1, 29, 118, 48, 0,
                    row_bytes & 255, row_bytes >> 8,
-                   height & 255, height >> 8]) + data + b"\n")
+                   height & 255, height >> 8]) + guard_raster_pixels(data) + b"\n")
 
 ADMIN_COOKIE="fmi_admin_session"
 ADMIN_SESSION_SECONDS=30*24*3600
