@@ -30,6 +30,24 @@ class TestCustomReceiptImages(unittest.TestCase):
         self.assertEqual(out[pos_img+4:pos_img+8],bytes([1,0,8,0]))
         self.assertIn(bytes([27,97,0]),out)
 
+    def test_embedded_realtime_command_is_neutralized(self):
+        image=Image.new("RGB",(24,1),"white")
+        for i,byte in enumerate((0x10,0x04,0x01)):
+            for bit in range(8):
+                if byte & (0x80 >> bit):
+                    image.putpixel((i*8+bit,0),(0,0,0))
+        stream=io.BytesIO()
+        image.save(stream,format="PNG")
+        result=app.raster_image_block(base64.b64encode(stream.getvalue()).decode("ascii"))
+        start=result.index(bytes([29,118,48,0]))
+        self.assertEqual(result[start+4:start+8],bytes([3,0,1,0]))
+        self.assertEqual(result[start+8:start+11],bytes([0,4,1]))
+
+    def test_guard_preserves_safe_pixels_and_length(self):
+        original=bytes([0x10,4,1,0x10,5,0,0x10,20,8,0x10,0x80,0x10])
+        expected=bytes([0,4,1,0,5,0,0,20,8,0x10,0x80,0])
+        self.assertEqual(app.guard_raster_pixels(original),expected)
+
     def test_reject_bad_or_oversize_png(self):
         with self.assertRaises(ValueError):
             app.validate_custom({"title":"T","lines":[{"type":"image","image":"AAAA"}]},app.DEFAULT)
