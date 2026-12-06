@@ -34,7 +34,7 @@ def state(row, now):
         return "invalid"
     if row["revoked"]:
         return "revoked"
-    if row["expires"] <= now:
+    if row["expires"] != 0 and row["expires"] <= now:
         return "expired"
     if row["remaining"] == 0:
         return "exhausted"
@@ -45,7 +45,7 @@ def consume(db, token, now=None):
     now = time.time() if now is None else now
     token_hash = digest(token)
     cursor = db.execute("""UPDATE print_passes SET remaining=remaining-1
-        WHERE token_hash=? AND revoked=0 AND expires>? AND remaining>0""", (token_hash, now))
+        WHERE token_hash=? AND revoked=0 AND (expires=0 OR expires>?) AND remaining>0""", (token_hash, now))
     if cursor.rowcount == 0:
         row = db.execute("SELECT * FROM print_passes WHERE token_hash=?", (token_hash,)).fetchone()
         raise InvalidPass(state(row, now))
