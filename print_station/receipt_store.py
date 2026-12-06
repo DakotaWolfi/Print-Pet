@@ -24,6 +24,15 @@ def connection():
 def _connection():
     already_exists = DB.exists()
     db = sqlite3.connect(DB, timeout=10)
+    try:
+        _initialize(db, already_exists)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def _initialize(db, already_exists):
     # Receipts may contain private information. Keep the main DB owner-only.
     DB.chmod(0o600)
     db.execute("PRAGMA busy_timeout=10000")
@@ -71,7 +80,6 @@ def _connection():
                 remaining INTEGER NOT NULL CHECK (remaining >= 0 AND remaining <= maximum),
                 revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1))
             )""")
-    return db
 
 
 @contextmanager

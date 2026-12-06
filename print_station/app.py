@@ -26,6 +26,7 @@ import guest_access
 import print_pass
 import printer_status
 import receipt_layout
+import studio_layout
 from draft_reaction import submit as react_to_draft
 from image_prepare import prepare_receipt_image, MAX_UPLOAD
 IMAGE_PREPARE_SLOTS=threading.BoundedSemaphore(2)
@@ -282,6 +283,7 @@ def custom_receipt_text(payload):
     for item in payload["lines"]:
         k=item["type"]
         if k=="image": lines.append("[IMAGE: PNG, embedded in saved receipt]")
+        elif k == "columns": lines.append(" | ".join(item["cells"]))
         elif k in receipt_layout.BARCODES: lines.append(f"[{k.upper()}: {item['text']}]")
         elif k in receipt_layout.SHAPES: lines.append(f"[{k.upper()}]")
         elif k=="rule": lines.append("-"*32)
@@ -586,14 +588,17 @@ def send_printer(data, conf):
 
 
 def raster_logo(path, max_width, mode="legacy"):
+    return graphics.encode(logo_bitmap(path, max_width), mode)
+
+
+def logo_bitmap(path, max_width):
     from PIL import Image
     with Image.open(path) as source:
         if source.width * source.height > 12_000_000:
             raise ValueError("Logo exceeds pixel limit")
         gray = graphics.composite_white(source)
     gray.thumbnail((max_width, 240), Image.Resampling.LANCZOS)
-    bitmap = gray.point(lambda value: 255 if value >= 150 else 0, "1")
-    return graphics.encode(bitmap, mode)
+    return gray.point(lambda value: 255 if value >= 150 else 0, "1")
 
 
 def printer_snapshot(conf, refresh=False, full=False):
@@ -734,7 +739,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.admin_transport(): return True
         self.reply(403, {"error": "Administrator functions require HTTPS; use the secured admin URL"})
         return False
-    def reply(self, code, body, mime="application/json", cookie=None):
+    def reply(self, code, body, mime="application/json", cookie=None, cache="no-store"):
         if mime == "application/json" and code >= 400:
             labels = {400: "invalid_request", 401: "authentication_failed", 403: "authentication_failed",
                       404: "not_found", 409: "conflict", 413: "payload_too_large", 415: "unsupported_type",
@@ -744,7 +749,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", mime + ("; charset=utf-8" if mime.startswith("text/") else ""))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         if cookie is not None:
             self.send_header("Set-Cookie",cookie)
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; object-src 'none'; base-uri 'none'")
@@ -776,11 +781,15 @@ class Handler(BaseHTTPRequestHandler):
     def get(self):
         if not self.permitted(): return
         path = urlsplit(self.path).path
-        if path in ("/", "/fines", "/custom", "/history", "/settings"):
+        if path in ("/", "/fines", "/custom", "/studio", "/history", "/settings"):
             pet_report("web")
             self.reply(200, (ROOT / "index.html").read_text(encoding="utf-8"), "text/html")
-        elif path == "/creative.js":
-            self.reply(200, (ROOT / "creative.js").read_text(encoding="utf-8"), "application/javascript")
+        elif path in ("/creative.js", "/studio.js", "/crop.js", "/vendor/konva-10.13.0.min.js",
+                      "/vendor/sortable-1.15.7.min.js"):
+            self.reply(200, (ROOT / path[1:]).read_text(encoding="utf-8"), "application/javascript",
+                       cache="public, max-age=31536000, immutable" if path.startswith("/vendor/") else "no-cache")
+        elif path == "/editors.css":
+            self.reply(200, (ROOT / "editors.css").read_text(encoding="utf-8"), "text/css", cache="no-cache")
         elif path == "/api/logo":
             logo = ROOT / "header_logo.png"
             if not logo.exists():
@@ -891,7 +900,8 @@ class Handler(BaseHTTPRequestHandler):
     def post(self):
         if not self.permitted(): return
         if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered",
-                                           "/api/bypass", "/api/passes/revoke", "/api/diagnostics", "/api/barcode/preview"):
+                                           "/api/bypass", "/api/passes/revoke", "/api/diagnostics", "/api/barcode/preview",
+                                           "/api/studio", "/api/studio/preview", "/api/studio/convert"):
             return self.reply(404, {"error": "Not found"})
         # Same-origin check prevents common cross-site drive-by printing.
         origin = self.headers.get("Origin")
@@ -963,12 +973,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,image)
             except ValueError as exc:
                 return self.reply(400,{"code":"invalid_image","error":str(exc)})
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                return
             except Exception:
                 LOG.exception("Image conversion failed")
                 return self.reply(500,{"error":"Image converter unavailable"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if size < 1 or size > (2500000 if urlsplit(self.path).path == "/api/logo" else (4*1024*1024 if urlsplit(self.path).path == "/api/custom" else 4096)):
+            path = urlsplit(self.path).path
+            limit = 4 * 1024 * 1024 if path in ("/api/custom", "/api/studio", "/api/studio/preview",
+                                               "/api/studio/convert") else 2_500_000 if path == "/api/logo" else 8192
+            if not 0 < size <= limit:
                 return self.reply(413, {"error": "Invalid request size"})
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
                 return self.reply(415, {"error": "JSON required"})
@@ -990,6 +1005,27 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/admin/logout":
                 if not self.require_secure_admin(): return
                 return self.reply(200,{"message":"Signed out"},cookie=f"{ADMIN_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict")
+            if path in ("/api/studio/preview", "/api/studio/convert"):
+                if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
+                    return self.reply(429, {"error": "Preview renderer is busy. Try again."})
+                try:
+                    if path == "/api/studio/preview":
+                        data = studio_layout.compose(payload.get("design"), self.conf.copy(), preview=True)
+                    else:
+                        conf = self.conf.copy()
+                        receipt = validate_custom(payload, conf)
+                        logo = None
+                        if conf["logo_enabled"] and (ROOT / "header_logo.png").is_file():
+                            _, width = receipt_layout.dimensions(conf)
+                            logo = logo_bitmap(ROOT / "header_logo.png", min(width, conf["logo_width"]))
+                        data = {"design": studio_layout.convert(receipt, conf, logo)}
+                    return self.reply(200, data)
+                except (ValueError, OSError, OverflowError) as exc:
+                    return self.reply(400, {"code": "invalid_design", "error": str(exc)})
+                except ImportError:
+                    return self.reply(503, {"error": "Barcode preview dependency unavailable"})
+                finally:
+                    IMAGE_PREPARE_SLOTS.release()
             if path == "/api/barcode/preview":
                 if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
                     return self.reply(429, {"error": "Preview converter is busy. Try again."})
@@ -997,6 +1033,7 @@ class Handler(BaseHTTPRequestHandler):
                     typ = payload.get("type")
                     if not isinstance(typ, str) or typ not in receipt_layout.BARCODES:
                         raise ValueError("Unsupported barcode")
+                    receipt_layout.barcode_text(typ, payload.get("text"))
                     item = receipt_layout.clean_item(payload, typ)
                     _, width = receipt_layout.dimensions(self.conf)
                     return self.reply(200, receipt_layout.barcode(item, width, preview=True))
@@ -1118,14 +1155,23 @@ class Handler(BaseHTTPRequestHandler):
             if state["connection"] in printer_status.CONDITIONS:
                 raise printer_status.PrinterError(state["connection"])
             conf = self.conf.copy()
-            kind = "custom" if path == "/api/custom" else "fine"
+            studio = path == "/api/studio"
+            kind = "custom" if path == "/api/custom" or studio else "fine"
             if kind == "custom":
                 if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
                     return self.reply(429, {"error": "Receipt renderer busy. Try again shortly."})
                 try:
-                    receipt = validate_custom(payload, conf, decode_images=False)
-                    raw = make_custom_receipt(receipt, conf)
-                except ValueError as exc:
+                    if studio:
+                        design, bitmap = studio_layout.compose(payload.get("design"), conf)
+                        raw = studio_layout.encode(bitmap, conf["graphics_mode"])
+                        receipt = {"design_mode": "studio", "design": design}
+                        conf["logo_enabled"] = False  # Artwork explicitly positions its own logo.
+                    else:
+                        receipt = validate_custom(payload, conf, decode_images=False)
+                        raw = make_custom_receipt(receipt, conf)
+                except ImportError:
+                    return self.reply(503, {"error": "Barcode rendering dependency unavailable"})
+                except (OSError, ValueError) as exc:
                     code = "invalid_image" if "PNG" in str(exc) or "Image" in str(exc) else "invalid_receipt"
                     return self.reply(400, {"code": code, "error": str(exc)})
                 finally:
@@ -1158,7 +1204,11 @@ class Handler(BaseHTTPRequestHandler):
                            "amount": amount, "currency": currency}
                 # Final ticket number is assigned after inserting the audit row.
                 raw = b""
-            receipt["rendered_text"] = custom_receipt_text(receipt) if kind == "custom" else ""
+            if studio:
+                receipt["rendered_text"] = design["title"] + "\n" + "\n".join(
+                    obj.get("text") or "[" + obj["type"].upper() + "]" for obj in design["objects"])
+            else:
+                receipt["rendered_text"] = custom_receipt_text(receipt) if kind == "custom" else ""
             receipt["print_options"] = {k: conf[k] for k in
                 ("feed_mm", "cut", "dry_run", "logo_enabled", "graphics_mode", "cut_mode", "print_area_dots", "print_margin_left")}
             global last_job_at

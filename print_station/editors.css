@@ -1,0 +1,58 @@
+:root{--studio-paper:#fffdf5;--studio-edge:#303e4e;--studio-accent:#ffce74}
+.studio-heading,.studio-paper-controls,.studio-status{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.studio-heading h2{font-size:clamp(25px,4vw,39px);margin-bottom:3px}
+.studio-heading p{margin:0;color:var(--muted)}
+.studio-print{background:var(--studio-accent);color:#282018;flex-shrink:0}
+.studio-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:16px 0}
+.studio-file{display:inline-flex;align-items:center;min-height:42px;position:relative;margin:0;padding:10px 13px;border-radius:8px;background:#344457;color:white;font-weight:bold;overflow:hidden}
+.studio-file input{opacity:0;position:absolute;inset:0;cursor:pointer}
+.studio-file:focus-within{outline:2px solid var(--studio-accent)}
+.studio-insert{margin:0;display:flex;align-items:center;gap:7px}
+.studio-insert select{width:auto}
+.studio-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(242px,310px);gap:14px;align-items:start}
+.studio-grid aside .card{padding:12px;margin-bottom:10px}
+.studio-workspace{border:1px solid var(--studio-edge);border-radius:12px;background:#17202b;min-width:0;overflow:hidden}
+.studio-paper-controls{padding:4px 12px;flex-wrap:wrap}
+.studio-paper-controls label{margin:0;display:flex;gap:8px;align-items:center}
+.studio-paper-controls select{width:auto}
+.studio-scroll{height:min(60vh,730px);min-height:288px;overflow:auto;position:relative;padding:18px max(14px,4%);background:#202b36;overscroll-behavior:contain}
+#studio-stage{background:var(--studio-paper);width:max-content;min-width:0;margin:0 auto;box-shadow:0 10px 30px #0009;touch-action:none}
+#studio-stage canvas{display:block}
+#studio-thermal{display:block;margin:0 auto;image-rendering:pixelated;background:white;box-shadow:0 10px 30px #0009}
+#studio-empty{font-weight:700;position:absolute;inset:65px 0 auto;text-align:center;pointer-events:none;color:#614f36}
+.studio-status{padding:7px 12px;font-size:12px;color:var(--muted);min-height:34px}
+#studio-layers{list-style:none;padding:0;margin:0;font-size:13px;max-height:210px;overflow:auto}
+#studio-layers button{width:100%;display:block;text-align:left;padding:8px;background:#161f2a;color:var(--ink);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin:2px 0}
+#studio-layers button[aria-pressed=true]{border:1px solid var(--studio-accent);background:#3d3440}
+.studio-layer-actions button{font-size:12px;padding:8px 10px}
+#studio-properties textarea{min-height:48px}
+#studio-properties label{min-width:0}
+#studio-object-warning:empty{display:none}
+#studio-properties .field-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+#crop-canvas{width:100%;height:auto;display:block;background:#111923;touch-action:none;border-radius:8px}
+.crop-area{min-width:0}
+#image-preview-paper{height:clamp(190px,42vh,380px);overflow:hidden;display:grid;place-items:center;background:#f7f4e8}
+#image-preview-paper img{max-height:100%;max-width:100%;object-fit:contain}
+#image-preview-status{min-height:2.8em}
+.block-tools{display:flex;justify-content:space-between;align-items:center}
+.drag-block{cursor:grab;touch-action:none}
+.drag-block:active{cursor:grabbing}
+.line-editor.sorting-block{opacity:.58}
+.barcode-feedback{min-height:20px;margin:0;color:var(--muted)}
+.code-placeholder{min-height:35px}
+@media(max-width:830px){
+ .studio-grid{grid-template-columns:minmax(0,1fr)}
+ .studio-scroll{height:52dvh;min-height:260px}
+ .studio-toolbar{gap:7px}
+}
+@media(max-width:420px){
+ .studio-paper-controls button,.studio-toolbar button{padding:8px 10px}
+ .studio-status{flex-wrap:wrap}
+}
+.receipt-heading{display:flex;align-items:start;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.receipt-heading h2{margin:3px 0 0}
+.receipt-heading button{font-size:13px}
+.receipt-editor-preview{align-self:start;position:sticky;top:14px}
+#receipt-templates summary,#photo-tones summary{cursor:pointer;color:var(--blue)}
+#photo-tones{margin:8px 0}
+@media(max-width:760px){.receipt-editor-preview{position:static}}

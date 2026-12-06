@@ -45,13 +45,13 @@ dialog::backdrop{background:#050a12ce}
 #printer-details dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
 dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);padding:10px 0}
 @media(max-width:760px){main{padding:12px}.grid,.two,.line-editor .two{grid-template-columns:1fr}h1{font-size:21px}}
-</style></head><body><main>
+</style><link rel="stylesheet" href="/editors.css"></head><body><main>
 <header><span style="font-size:39px" aria-hidden="true">🐺</span><div><h1>FMI Print Station</h1><p>Department of Unlicensed Howling</p></div><span class="pill" id="mode">Checking…</span></header>
 <nav aria-label="Print station pages">
-<a href="#home" data-page="home">Overview</a><a href="#fines" data-page="fines">AWOO Fines</a><a href="#custom-fine" data-page="custom-fine">Custom Fine</a><a href="#custom" data-page="custom">Custom Receipt</a><a href="#history" data-page="history" data-admin-nav>Print History</a><a href="#settings" data-page="settings" data-admin-nav>Settings</a>
+<a href="#home" data-page="home">Overview</a><a href="#fines" data-page="fines">AWOO Fines</a><a href="#custom-fine" data-page="custom-fine">Custom Fine</a><a href="#custom" data-page="custom">Receipt Designer</a><a href="#studio" data-page="studio">Meme Studio</a><a href="#history" data-page="history" data-admin-nav>Print History</a><a href="#settings" data-page="settings" data-admin-nav>Settings</a>
 </nav><div id="flash" role="status"></div><div class="card" id="challenge-panel" hidden><h3>Guest print authorization</h3><p id="challenge-instructions">Scan the Print Pet display or enter its six-digit code.</p><label id="code-label">Code on printer display<input id="challenge-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="000000"></label><label>Temporary print pass<input id="print-pass" maxlength="32" spellcheck="false" autocomplete="off" placeholder="Optional temporary pass"></label></div>
 <section class="panel" id="page-home">
-<div class="card"><h2>Welcome to the AWOO Fine Office</h2><p>Issue silly fines, build custom thermal receipts, and review print history. The direct Ethernet printer is not accessible to browsers.</p><div class="controls"><button id="goto-fines">Issue AWOO fine</button><button class="secondary" id="goto-custom-fine">Custom fine</button><button class="secondary" id="goto-custom">Create custom receipt</button></div></div>
+<div class="card"><h2>Welcome to the AWOO Fine Office</h2><p>Issue silly fines, build custom thermal receipts, and review print history. The direct Ethernet printer is not accessible to browsers.</p><div class="controls"><button id="goto-fines">Issue AWOO fine</button><button class="secondary" id="goto-custom-fine">Custom fine</button><button class="secondary" id="goto-custom">Receipt Designer</button><button class="secondary" id="goto-studio">Meme Studio</button></div></div>
 <div class="card"><h2>Station activity</h2><p id="health">Checking station…</p><p class="small">Requests are rate-limited. Queued does not mean printed. Print history is visible only to administrators.</p></div>
 </section>
 <section class="panel" id="page-fines" hidden><div class="grid"><div class="card"><h2>Issue an AWOO Fine</h2>
@@ -74,14 +74,75 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <div class="controls"><button type="submit">Print custom fine</button><button type="reset" class="secondary">Clear</button></div>
 </form></div><div class="card"><h2>Custom fine preview</h2><div class="receipt" id="custom-fine-preview"></div><p class="small">Ticket number and issue time are added when printing.</p></div>
 </div></section>
-<section class="panel" id="page-custom" hidden><div class="grid"><div class="card"><h2>Build a custom receipt</h2>
+<section class="panel" id="page-custom" hidden><div class="grid"><div class="card"><div class="receipt-heading"><h2>Receipt Designer</h2><button type="button" id="open-studio" class="secondary">Open in Meme Studio</button></div>
 <p>Build a receipt with up to 25 elements. Add text, photos, frames and scannable codes. Save a template to reuse it on this device.</p>
 <form id="custom"><label>Title<input name="title" maxlength="48" value="FMI CUSTOM RECEIPT" required></label><label>Subtitle<input name="subtitle" maxlength="64" value="Officially unofficial"></label>
-<div class="card" style="padding:12px"><h3>My local templates</h3><p class="small">Stored only in this browser; not shared with other visitors or loaded from print history.</p><label>Saved templates<select id="template-list"><option value="">Choose a template</option></select></label><div class="controls"><button type="button" id="save-template">Save current</button><button type="button" class="secondary" id="load-template">Load</button><button type="button" class="secondary" id="delete-template">Delete</button><button type="button" class="secondary" id="export-template">Export JSON</button><label style="display:inline-flex;align-items:center;gap:5px;margin:0">Import JSON <input type="file" id="import-template" accept="application/json,.json" style="max-width:200px"></label></div></div><h3>Receipt content</h3><div id="lines"></div>
+<details class="card" id="receipt-templates" style="padding:12px"><summary>My local templates</summary><label>Saved templates<select id="template-list"><option value="">Choose a template</option></select></label><div class="controls"><button type="button" id="save-template">Save current</button><button type="button" class="secondary" id="load-template">Load</button><button type="button" class="secondary" id="delete-template">Delete</button><button type="button" class="secondary" id="export-template">Export JSON</button><label style="display:inline-flex;align-items:center;gap:5px;margin:0">Import JSON <input type="file" id="import-template" accept="application/json,.json" style="max-width:200px"></label></div></details><h3>Receipt content</h3><div id="lines"></div>
 <div class="controls"><button type="button" class="secondary" id="add-line">+ Add receipt element</button></div>
 <label>Footer<input name="footer" maxlength="100" value="AWOO responsibly!"></label>
 <div class="controls"><button type="submit">Print custom receipt</button><button type="button" class="secondary" id="reset-custom">Reset</button></div></form></div>
-<div class="card"><h2>Custom receipt preview</h2><p id="preview-width" class="small"></p><div id="custom-paper"><div id="custom-preview"></div></div><p class="small">The Epson uses its own text font and barcode encoder. The preview shows the layout and thermal image.</p></div></div></section>
+<div class="card receipt-editor-preview"><h2>Receipt preview</h2><p id="preview-width" class="small"></p><div id="custom-paper"><div id="custom-preview"></div></div><p class="small">The Epson uses its own text font and barcode encoder. The preview shows the layout and thermal image.</p></div></div></section>
+<section class="panel studio" id="page-studio" hidden>
+ <div class="studio-heading">
+  <div><h2>Meme Studio</h2><p>Make a collage, stamp a warning, or put two codes side by side.</p></div>
+  <button type="button" id="studio-print" class="studio-print">Print artwork</button>
+ </div>
+ <div class="studio-toolbar" aria-label="Add to paper">
+  <button type="button" id="studio-add-text">Text</button>
+  <label class="studio-file secondary">Add photo<input id="studio-upload" type="file" accept="image/*,.tif,.tiff"></label>
+  <button type="button" id="studio-add-stamp" class="secondary">Warning stamp</button>
+  <label class="studio-insert">Add code<select id="studio-add-code"><option value="">Choose format</option><option value="qr">QR Code</option><option value="code128">Code 128</option><option value="ean13">EAN-13</option><option value="datamatrix">DataMatrix</option><option value="aztec">Aztec</option></select></label>
+  <label class="studio-insert">Add shape<select id="studio-add-shape"><option value="">Choose shape</option><option value="frame">Frame</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option><option value="line">Horizontal line</option><option value="vertical">Vertical line</option><option value="separator">Separator</option></select></label>
+ </div>
+ <div class="studio-grid">
+  <div class="studio-workspace">
+   <div class="studio-paper-controls">
+    <div class="controls"><button type="button" id="studio-undo" class="secondary">Undo</button><button type="button" id="studio-redo" class="secondary">Redo</button><button type="button" id="studio-clean" class="secondary" aria-pressed="false">Thermal preview</button></div>
+    <label>Paper zoom<select id="studio-zoom"><option value="0.6">60%</option><option value="0.8">80%</option><option value="1" selected>Fit width</option><option value="1.25">125%</option><option value="1.6">160%</option></select></label>
+   </div>
+   <div class="studio-scroll" id="studio-scroll" tabindex="0" aria-label="Printable paper. Use arrow keys to move the selected object.">
+    <div id="studio-stage"></div><img id="studio-thermal" alt="Authoritative black-and-white thermal print preview" hidden>
+    <p id="studio-empty">Add something to the paper.</p>
+   </div>
+   <div class="studio-status"><output id="studio-size"></output><output id="studio-render" role="status"></output></div>
+  </div>
+  <aside>
+   <section class="card studio-layers"><h3>Layers</h3><ol id="studio-layers"></ol>
+    <div class="controls studio-layer-actions" id="studio-layer-actions" hidden>
+     <button type="button" class="secondary" data-layer="front">To front</button>
+     <button type="button" class="secondary" data-layer="up">Forward</button>
+     <button type="button" class="secondary" data-layer="down">Backward</button>
+     <button type="button" class="secondary" data-layer="back">To back</button>
+    </div>
+   </section>
+   <section class="card" id="studio-context" hidden>
+    <h3 id="studio-object-label">Object</h3>
+    <div id="studio-properties"></div>
+    <p id="studio-object-warning" class="error" role="status"></p>
+    <div class="controls">
+     <button type="button" class="secondary" id="studio-duplicate">Duplicate</button>
+     <button type="button" class="secondary" id="studio-rotate">Rotate 90°</button>
+     <button type="button" class="secondary" id="studio-remove">Remove</button>
+    </div>
+   </section>
+   <details class="card"><summary>Paper and positioning</summary>
+    <label class="check"><input id="studio-prevent" type="checkbox">Prevent overlap</label>
+    <label class="check"><input id="studio-snap" type="checkbox">Snap to 8-dot grid</label>
+    <label class="check"><input id="studio-guides" type="checkbox">Show alignment guides</label>
+    <label>Minimum paper length in mm<input id="studio-length" type="number" min="0" max="677" step="1"></label>
+    <button type="button" class="secondary" id="studio-fit">Fit to content</button>
+   </details>
+   <details class="card" id="studio-templates"><summary>Templates</summary>
+    <label>Artwork name<input id="studio-title" maxlength="64" value="Meme Studio"></label>
+    <label>Saved templates<select id="studio-template-list"></select></label>
+    <div class="controls"><button type="button" id="studio-save">Save</button><button type="button" class="secondary" id="studio-load">Load</button>
+     <button type="button" class="secondary" id="studio-delete-template">Delete</button><button type="button" class="secondary" id="studio-export">Export JSON</button></div>
+    <label>Import JSON<input id="studio-import" type="file" accept="application/json,.json"></label>
+   </details>
+  </aside>
+ </div>
+</section>
+
 <section class="panel" id="page-history" hidden><div class="card"><h2>Private print history</h2><p>Only an administrator can view saved receipt content. The archive is stored locally on the Print Station.</p>
 <div id="history-lock"><label>Administrator token<input id="history-token" type="password" autocomplete="off" placeholder="Enter admin token to unlock history"></label><div class="controls"><button id="history-unlock">Unlock history</button></div></div>
 <div id="history-private" hidden><div class="controls"><button id="load-history" class="secondary">Refresh history</button><button id="history-lock-button" class="secondary">Lock history</button></div><div id="history-list"></div><div id="history-detail" class="card" hidden><h3>Saved print</h3><p id="history-meta" class="small"></p><pre id="history-text" class="receipt"></pre></div></div>
@@ -127,29 +188,28 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <dialog id="image-editor" aria-labelledby="image-editor-title">
 <h2 id="image-editor-title">Edit image</h2>
 <div class="grid"><div>
+<div class="crop-area"><canvas id="crop-canvas" width="720" height="420" aria-label="Photo crop. Drag the handles to resize the selection."></canvas>
+<p id="crop-hint" class="small">Drag the box or its corners to crop.</p></div>
 <div class="controls"><button class="secondary" id="rotate-left" type="button">Rotate left</button><button class="secondary" id="rotate-right" type="button">Rotate right</button><output id="rotation-value"></output></div>
 <form id="image-options"><div class="field-grid">
 <label class="check"><input name="flip_x" type="checkbox">Flip horizontally</label>
 <label class="check"><input name="flip_y" type="checkbox">Flip vertically</label>
-<label>Width and crop<select name="fit"><option value="original">Fit within configured width</option><option value="fit">Fit to configured width</option><option value="fill">Fill and crop</option><option value="maximum">Maximum printable width</option></select></label>
+<label>Width and crop<select name="fit"><option value="original">Fit within width</option><option value="fit">Scale to width</option><option value="fill">Fill and crop</option><option value="maximum">Maximum printable width</option></select></label>
 <label>Alignment<select name="align"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
 <label id="fill-height-field">Fill height in dots<input name="fill_height" type="number" min="8" max="1024" step="1"></label>
 <label>Dithering<select name="dither"><option value="diffusion">Floyd–Steinberg</option><option value="ordered">Ordered</option><option value="none">Threshold only</option></select></label>
 <label>Brightness<input name="brightness" type="range" min=".1" max="2" step=".05"></label>
+</div><details id="photo-tones"><summary>More tonal controls</summary><div class="field-grid">
 <label>Contrast<input name="contrast" type="range" min=".1" max="3" step=".05"></label>
 <label>Gamma<input name="gamma" type="range" min=".2" max="4" step=".05"></label>
 <label>Black-and-white threshold<input name="threshold" type="range" min="1" max="254"></label>
 <label class="check"><input name="invert" type="checkbox">Invert black and white</label>
 <label class="check"><input name="auto_contrast" type="checkbox">Auto contrast</label>
-</div><details><summary>Crop and position</summary><div class="field-grid">
-<label>Crop left<input name="left" type="range" min="0" max=".99" step=".01"></label>
-<label>Crop right<input name="right" type="range" min=".01" max="1" step=".01"></label>
-<label>Crop top<input name="top" type="range" min="0" max=".99" step=".01"></label>
-<label>Crop bottom<input name="bottom" type="range" min=".01" max="1" step=".01"></label>
+</div></details><div class="field-grid">
+<label>Crop shape<select id="crop-ratio"><option value="free">Free</option><option value="1">Square</option><option value="1.5">Landscape 3:2</option><option value="0.6666667">Portrait 2:3</option><option value="2.4">Wide banner</option></select></label>
+<label>Drag to<select id="crop-tool"><option value="box">Move crop box</option><option value="photo">Move image inside crop</option></select></label>
 <label>Zoom<input name="zoom" type="range" min="1" max="5" step=".05"></label>
-<label>Horizontal position<input name="x" type="range" min="0" max="1" step=".01"></label>
-<label>Vertical position<input name="y" type="range" min="0" max="1" step=".01"></label>
-</div></details></form></div>
+</div></form></div>
 <div><h3>Thermal preview</h3><p id="image-preview-status" role="status"></p>
 <button id="image-retry" class="secondary" type="button" hidden>Retry preview</button>
 <div id="image-preview-paper"><img id="thermal-preview" alt="Processed monochrome image" hidden></div></div></div>
@@ -158,7 +218,8 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <button id="image-undo" type="button" class="secondary">Undo</button><button id="image-redo" type="button" class="secondary">Redo</button>
 <button id="image-reset" type="button" class="secondary">Reset edits</button></div>
 </dialog>
-<script src="/creative.js"></script><script>
+<script src="/vendor/konva-10.13.0.min.js"></script><script src="/vendor/sortable-1.15.7.min.js"></script>
+<script src="/crop.js"></script><script src="/creative.js"></script><script src="/studio.js"></script><script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c]));
 let settings={station_name:'FMI PRINT STATION',subtitle:'Department of Unlicensed Howling',footer:'AWOO responsibly!',
@@ -181,15 +242,16 @@ let historyJobs=[];
 function notice(msg,bad=false){$('#flash').className=bad?'error':'ok';$('#flash').textContent=msg}
 function navigate(){
  let page=location.hash.slice(1)||'home';
- if(!['home','fines','custom-fine','custom','history','settings'].includes(page)||
+ if(!['home','fines','custom-fine','custom','studio','history','settings'].includes(page)||
     (page==='history'||page==='settings')&&!secureAdmin)page='home';
  document.querySelectorAll('.panel').forEach(n=>n.hidden=n.id!=='page-'+page);
  document.querySelectorAll('nav a').forEach(n=>n.classList.toggle('active',n.dataset.page===page));
  if(page==='home')refresh();
+ if(page==='studio')queueMicrotask(()=>showStudio());
  if(page==='history'&&!historyUnlocked)$('#history-token').value='';
 }
 window.addEventListener('hashchange',()=>{readGuestFragment();navigate()});navigate();
-$('#goto-fines').onclick=()=>location.hash='fines';$('#goto-custom-fine').onclick=()=>location.hash='custom-fine';$('#goto-custom').onclick=()=>location.hash='custom';
+$('#goto-fines').onclick=()=>location.hash='fines';$('#goto-custom-fine').onclick=()=>location.hash='custom-fine';$('#goto-custom').onclick=()=>location.hash='custom';$('#goto-studio').onclick=()=>location.hash='studio';
 async function responseData(response){
  let data;
  try{data=await response.json()}catch{
@@ -297,6 +359,7 @@ for(const id of ['fine','custom-fine']){
 }
 
 initImageEditor();
+Sortable.create($('#lines'),{handle:'.drag-block',animation:130,ghostClass:'sorting-block',onEnd:drawCustom});
 $('#add-line').onclick=()=>{
  if($('#lines').children.length>=25)return notice('Maximum 25 elements',true);
  makeRow();
@@ -349,11 +412,8 @@ $('#delete-template').onclick=()=>{
  if(!confirm('Delete saved template '+name+'?'))return;
  const all=templateStore();delete all[name];localStorage.setItem(templateKey,JSON.stringify(all));refreshTemplates();notice('Local template deleted');
 };
-$('#export-template').onclick=()=>{
- const d=customData(),raw=JSON.stringify({format:'fmi-receipt-template-v1',receipt:d});
- const blob=new Blob([raw],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
- a.href=url;a.download='fmi-receipt-template.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-};
+$('#export-template').onclick=()=>downloadReceiptJson(
+ {format:'fmi-receipt-template-v1',receipt:customData()},'fmi-receipt-template.json');
 $('#import-template').onchange=async()=>{
  const f=$('#import-template').files[0];if(!f)return;
  if(f.size>4*1024*1024)return notice('Template file is too large',true);
@@ -380,6 +440,7 @@ async function refresh(){
     ' · Printed '+data.stats.printed+' · Failed '+data.stats.failed;
   $('#mode').textContent=data.dry_run?'DRY RUN':'LIVE PRINT';
   drawCustom();
+  if(location.hash==='#studio')showStudio();
  }catch(err){$('#health').textContent=err.message}
 }
 function lockHistory(){historyUnlocked=false;historyJobs=[];$('#history-list').replaceChildren();$('#history-detail').hidden=true;$('#history-text').textContent='';$('#history-meta').textContent='';$('#history-lock').hidden=false;$('#history-private').hidden=true;$('#history-token').value='';$('#token').value='';$('#settings-form').hidden=true}
@@ -393,10 +454,10 @@ $('#history-unlock').onclick=async()=>{if(!secureAdmin)return notice('HTTPS requ
   renderHistory(data.jobs);
   notice('Private history unlocked');
 }catch(e){notice('Access denied: '+e.message,true)}};
-function renderHistory(jobs){historyJobs=jobs;const list=$('#history-list');list.replaceChildren();for(const job of jobs){const row=document.createElement('div');row.className='history-item';const left=document.createElement('div');const date=new Date(job.created*1000).toLocaleString();left.textContent='#'+job.id+' · '+date+' · '+job.kind.toUpperCase()+' · '+job.state.toUpperCase()+(job.error?' · '+job.error:'');const b=document.createElement('button');b.className='secondary';b.textContent='View print';b.onclick=()=>showPrint(job);const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit / Reprint';edit.onclick=()=>loadJob(job);row.append(left,b,edit);list.appendChild(row)}if(!jobs.length)list.textContent='No jobs yet'}
+function renderHistory(jobs){historyJobs=jobs;const list=$('#history-list');list.replaceChildren();for(const job of jobs){const row=document.createElement('div');row.className='history-item';const left=document.createElement('div');const date=new Date(job.created*1000).toLocaleString();left.textContent='#'+job.id+' · '+date+' · '+(job.receipt.design_mode==='studio'?'MEME STUDIO':job.kind.toUpperCase())+' · '+job.state.toUpperCase()+(job.error?' · '+job.error:'');const b=document.createElement('button');b.className='secondary';b.textContent='View print';b.onclick=()=>showPrint(job);const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit / Reprint';edit.onclick=()=>loadJob(job);row.append(left,b,edit);list.appendChild(row)}if(!jobs.length)list.textContent='No jobs yet'}
 $('#load-history').onclick=async()=>{if(!historyUnlocked)return notice('Unlock history first',true);try{const data=await api('/api/history');renderHistory(data.jobs);notice('History loaded')}catch(err){notice(err.message,true)}};
 function showPrint(job){$('#history-detail').hidden=false;$('#history-meta').textContent='Job #'+job.id+' · '+new Date(job.created*1000).toLocaleString()+' · '+job.state+' · Source IP: '+(job.source_ip||'not recorded')+' · Reverse DNS: '+(job.reverse_dns||'not available')+' · Browser / OS: '+(job.user_agent||'not recorded');$('#history-text').textContent=job.receipt.rendered_text||'(Exact print text unavailable for this old record)';}
-function loadJob(job){const data=job.receipt;if(job.kind==='custom'){const f=$('#custom');f.elements.title.value=data.title;f.elements.subtitle.value=data.subtitle;f.elements.footer.value=data.footer;$('#lines').replaceChildren();for(const item of data.lines)makeRow(item);drawCustom();location.hash='custom'}else if(data.custom_fine){const f=$('#custom-fine');for(const k of ['fine_title','fine_status','name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawCustomFine();location.hash='custom-fine'}else{const f=$('#fine');for(const k of ['name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawFine();location.hash='fines'}notice('Loaded job #'+job.id+' into editor; printing creates a new history entry')}
+function loadJob(job){const data=job.receipt;if(data.design_mode==='studio'){loadStudioDesign(data.design);location.hash='studio'}else if(job.kind==='custom'){const f=$('#custom');f.elements.title.value=data.title;f.elements.subtitle.value=data.subtitle;f.elements.footer.value=data.footer;$('#lines').replaceChildren();for(const item of data.lines)makeRow(item);drawCustom();location.hash='custom'}else if(data.custom_fine){const f=$('#custom-fine');for(const k of ['fine_title','fine_status','name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawCustomFine();location.hash='custom-fine'}else{const f=$('#fine');for(const k of ['name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawFine();location.hash='fines'}notice('Loaded job #'+job.id+' into editor; printing creates a new history entry')}
 async function unlockSettings(silent=false){
  if(!secureAdmin)return;
  try{
@@ -470,7 +531,8 @@ async function refreshDiagnostics(run=false){
   result.className=d.connection==='ready'?'ok':'muted';
   const rows={
    'Connection':messages[d.connection]||'Unknown','Printer model':d.model,'Model ID':d.model_id,
-   'Firmware':d.firmware,'IP address':d.ip,'MAC address':d.mac,'Ethernet interface':d.interface,
+   'Firmware':d.firmware,'Configured density':d.configured_density==null?null:d.configured_density+'% (software value)',
+   'Effective density source':d.configured_density==null?null:'Check DIP switches 2-3 and 2-4','IP address':d.ip,'MAC address':d.mac,'Ethernet interface':d.interface,
    'Paper':d.cover_open?'Unknown while open':d.paper_out?'Empty':d.paper_near_end?'Near end':signal(d.paper_out,'Empty','Present'),
    'Paper near end':d.cover_open?'Unknown while open':signal(d.paper_near_end,'Yes','No'),'Cover':signal(d.cover_open,'Open','Closed'),
    'Cutter error':signal(d.cutter_error,'Yes','No'),'Recoverable error':signal(d.recoverable_error,'Yes','No'),
@@ -539,5 +601,5 @@ $('#refresh-diagnostics').onclick=async e=>{const b=e.currentTarget;b.disabled=t
 $('#refresh-passes').onclick=refreshPasses;
 $('#upload').onchange=async()=>{const file=$('#upload').files[0];if(!file)return;if(file.size>1500000)return notice('Max file size is 1.5MB',true);const encoded=await new Promise((res,rej)=>{const reader=new FileReader();reader.onload=()=>res(reader.result.split(',')[1]);reader.onerror=rej;reader.readAsDataURL(file)});try{await api('/api/logo','POST',{data:encoded});$('#logo').hidden=false;$('#logo').src='/api/logo?v='+Date.now();notice('Logo uploaded')}catch(err){notice(err.message,true)}};
 $('#remove-logo').onclick=async()=>{try{await api('/api/logo/remove','POST',{});$('#logo').hidden=true;notice('Logo removed')}catch(err){notice(err.message,true)}};
-drawFine();refresh();if(secureAdmin)unlockSettings(true);
+initStudio();drawFine();refresh();if(secureAdmin)unlockSettings(true);
 </script></body></html>

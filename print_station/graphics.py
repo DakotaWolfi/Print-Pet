@@ -52,14 +52,14 @@ def bands(image, mode):
         start += rows
 
 
-def encode(image, mode="modern", alignment="center"):
+def encode(image, mode="modern", alignment="center", *, legacy_feed=True):
     result = bytearray(b"\x1ba" + bytes([ALIGNMENTS[alignment]]))
     for header, payload, _ in bands(image, mode):
         result.extend(header)
         result.extend(payload)
         if mode == "modern":
             result.extend(PRINT_BUFFER)
-    if mode == "legacy":
+    if mode == "legacy" and legacy_feed:
         result.extend(b"\n")
     result.extend(b"\x1ba\0")
     return bytes(result)

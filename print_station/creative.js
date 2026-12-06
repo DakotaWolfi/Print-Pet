@@ -1,12 +1,12 @@
 'use strict';
 
 const itemTypes = {
- text:'Text', heading:'Heading', pair:'Label / value', rule:'Text divider',
+ text:'Text', heading:'Heading', pair:'Label / value', total:'Total', columns:'Multi-column row', rule:'Text divider',
  blank:'Blank line', image:'Image', line:'Horizontal line', vertical:'Vertical line',
  frame:'Frame', separator:'Decorative separator', qr:'QR Code', code128:'Code 128',
  datamatrix:'DataMatrix', ean13:'EAN-13', aztec:'Aztec'
 };
-const textTypes = new Set(['text','heading','pair']);
+const textTypes = new Set(['text','heading','pair','total','columns']);
 const shapeTypes = new Set(['line','vertical','frame','separator']);
 const barcodeTypes = new Set(['qr','code128','datamatrix','ean13','aztec']);
 const linearTypes = new Set(['code128','ean13']);
@@ -30,11 +30,15 @@ function makeRow(item={type:'text'}) {
  const row=document.createElement('div');
  row.className='line-editor';
  row.innerHTML=
+  '<div class="block-tools"><button type="button" class="secondary drag-block" aria-label="Drag to reorder block">↕ Reorder</button></div>'+
   '<div class="two">'+
    rowField('type','Element',selectControl(itemTypes),'all')+
    rowField('label','Label','<input data-item="%NAME%" maxlength="40">','pair')+
   '</div>'+
-  rowField('text','Content','<input data-item="%NAME%" maxlength="160">','content')+
+  rowField('text','Content','<input data-item="%NAME%" maxlength="2953">','content')+
+  '<p data-for="barcode" class="barcode-feedback" aria-live="polite"></p>'+
+  '<div data-for="columns" class="field-grid"><label>First column<input data-cell maxlength="40"></label>'+
+  '<label>Second column<input data-cell maxlength="40"></label><label>Third column (optional)<input data-cell maxlength="40"></label></div>'+
   '<div data-for="image" class="image-field"><label>Image file<input type="file" class="item-upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff,.tiff,.tif"></label>'+
   '<div class="controls"><button type="button" class="secondary edit-image">Edit image</button></div>'+
   '<img class="item-preview" alt="Thermal image preview" hidden></div>'+
@@ -63,6 +67,7 @@ function makeRow(item={type:'text'}) {
 
  const type = row.querySelector('[data-item=type]');
  type.value = item.type;
+ row.querySelectorAll('[data-cell]').forEach((field,index)=>field.value=item.cells?.[index]||'');
  row.image = typeof item.image === 'string' && item.image.length <= 131072 ? item.image : '';
  row.fullWidth = item.full_width === true;
  row.resizeToFit = Boolean(row.image);
@@ -74,14 +79,15 @@ function makeRow(item={type:'text'}) {
   if (shapeTypes.has(t)) {show.add('shape');if(t!=='vertical')show.add('shape-width')}
   if (barcodeTypes.has(t)) show.add('barcode');
   if (linear) show.add('linear');
-  if (show.has('text')||show.has('barcode')) show.add('content');
+  if (t==='total')show.add('pair');
+  if ((show.has('text')&&t!=='columns')||show.has('barcode')) show.add('content');
   if (show.has('content')||show.has('shape')||t==='image') show.add('align');
   for (const field of row.querySelectorAll('[data-for]')) {
    field.hidden = !show.has(field.dataset.for);
    for (const control of field.querySelectorAll('input,select,button')) control.disabled = field.hidden;
   }
   row.querySelector('details').hidden = !show.has('align');
-  const defaults = {text:'',label:'',align:t==='image'||show.has('barcode')?'center':'left',padding:0,
+  const defaults = {text:'',label:t==='total'?'Total':'',align:t==='image'||show.has('barcode')?'center':'left',padding:0,
    size:1,spacing:30,rotation:'normal',pair_layout:'inline',width:100,weight:2,
    height:linear?56:(t==='frame'||t==='vertical'?48:12),module:linear?2:3,ecc:'M',aztec_ecc:23};
   for (const field of row.querySelectorAll('[data-item]:not([data-item=type])')) {
@@ -90,6 +96,7 @@ function makeRow(item={type:'text'}) {
    else field.value=initial[key]??defaults[key]??'';
   }
   row.querySelector('.item-upload').value='';
+  row.querySelector('[data-item=text]').maxLength=show.has('barcode')?({qr:2953,aztec:1914,datamatrix:1558,ean13:30,code128:253})[t]:160;
   updateRowImage(row);
  }
  type.onchange=()=>updateFields({text:row.querySelector('[data-item=text]').value,label:row.querySelector('[data-item=label]').value});
@@ -130,6 +137,11 @@ function customData() {
    block[key]=field.type==='checkbox'?field.checked:
     (field.type==='number'||key==='size')?Number(field.value):field.value;
   }
+  if(block.type==='total'){block.type='pair';block.label=block.label||'Total';block.pair_layout='columns';block.bold=true}
+  if(block.type==='columns'){
+   block.cells=[...row.querySelectorAll('[data-cell]')].map(field=>field.value);
+   if(!block.cells[2])block.cells.pop();
+  }
   if(block.type==='image')Object.assign(block,{image:row.image,full_width:row.fullWidth,resize_to_fit:row.resizeToFit});
   return block;
  });
@@ -142,28 +154,68 @@ const imageDefaults={rotation:0,flip_x:false,flip_y:false,left:0,top:0,right:1,b
 
 let editing=null;
 let liveTimer;
-let lastImageRequest=0;
+let cropEditor;
 
 function blobFromPng(encoded) {
  return new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'});
 }
 
-function openImageEditor(row,replacement) {
+async function imageSource(row) {
+ if(row.source)return row.source;
+ if(!row.image)return null;
+ const original=blobFromPng(row.image);
+ if(!row.mask)return original;
+ const [source,mask]=await Promise.all([createImageBitmap(original),createImageBitmap(blobFromPng(row.mask))]);
+ try{
+  const canvas=document.createElement('canvas');
+  canvas.width=source.width;canvas.height=source.height;
+  const context=canvas.getContext('2d',{willReadFrequently:true});
+  context.drawImage(source,0,0);
+  const data=context.getImageData(0,0,canvas.width,canvas.height);
+  context.drawImage(mask,0,0);
+  const alpha=context.getImageData(0,0,canvas.width,canvas.height).data;
+  for(let i=0;i<alpha.length;i+=4)data.data[i+3]=alpha[i];
+  context.putImageData(data,0,0);
+  return new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+ }finally{source.close();mask.close()}
+}
+
+async function openImageEditor(row,replacement,onApply) {
  const dialog=$('#image-editor');
+ if(dialog.open)return;
  let source;
- try{source=replacement||row.source||(row.image?blobFromPng(row.image):null)}
+ try{source=replacement||await imageSource(row)}
  catch{return notice('This image could not be read. Choose a replacement image.',true)}
  if(!source)return notice('Choose an image file to edit',true);
  if(source.size>Number(settings.max_image_upload_mib)*1024*1024)
   return notice('Source file exceeds the configured upload limit',true);
- let options={...imageDefaults};
+ const options={...imageDefaults};
  if(!replacement&&row.source)Object.assign(options,row.imageOptions);
- else if(!replacement&&row.image)Object.assign(options,
-  {gamma:1,auto_contrast:false,dither:'none',fit:row.fullWidth?'maximum':'original',
-   align:row.querySelector('[data-item=align]').value});
- editing={row,source,options,initial:{...options},past:[],future:[],finished:null,version:0};
- updateImageFields();
- dialog.showModal();
+ else if(!replacement&&row.image)Object.assign(options,{
+  gamma:1,auto_contrast:false,dither:'none',fit:row.fullWidth?'maximum':'original',
+  align:row.querySelector?.('[data-item=align]')?.value||'center'});
+ const current={row,source,options,original:{...options},past:[],future:[],version:0,onApply,finished:null,inFlight:false};
+ editing=current;
+ $('#thermal-preview').hidden=true;
+ $('#thermal-preview').removeAttribute('src');
+ $('#crop-ratio').value='free';$('#crop-tool').value='box';cropEditor.ratio='free';cropEditor.setSource(null);
+ $('#crop-hint').textContent='Drag the box or its corners to crop.';
+ updateImageFields();dialog.showModal();
+ try{
+  // Decoded once. Large originals are reduced before the live canvas keeps a copy.
+  let bitmap=await createImageBitmap(source,{imageOrientation:'from-image'});
+  if(editing!==current){bitmap.close();return}
+  if(Math.max(bitmap.width,bitmap.height)>1600){
+   const small=await createImageBitmap(bitmap,{resizeWidth:Math.round(bitmap.width*1600/Math.max(bitmap.width,bitmap.height)),
+    resizeHeight:Math.round(bitmap.height*1600/Math.max(bitmap.width,bitmap.height)),resizeQuality:'high'});
+   bitmap.close();bitmap=small;
+  }
+  if(editing!==current){bitmap.close();return}
+  current.bitmap=bitmap;cropEditor.setSource(bitmap);
+ }catch{
+  if(editing!==current)return;
+  current.proxy=true;$('#crop-hint').textContent='Preparing an editable view of this photo…';
+ }
  scheduleImagePreview();
 }
 
@@ -180,121 +232,161 @@ function updateImageFields() {
  $('#image-redo').disabled=!editing.future.length;
 }
 
+function rememberImage(options){
+ editing.past.push(options);
+ if(editing.past.length>50)editing.past.shift();
+ editing.future=[];
+}
+
 function changeImage(patch) {
  const next={...editing.options,...patch};
  if(JSON.stringify(editing.options)===JSON.stringify(next))return;
- editing.past.push(editing.options);
- if(editing.past.length>50)editing.past.shift();
- editing.future=[];
+ rememberImage(editing.options);
  editing.options=next;
+ updateImageFields();scheduleImagePreview();
+}
+
+function liveImageChange(patch){
+ if(!editing.gestureStart)editing.gestureStart=editing.options;
+ editing.options={...editing.options,...patch};
+ updateImageFields();scheduleImagePreview();
+}
+
+function finishImageGesture(){
+ if(!editing?.gestureStart)return;
+ if(JSON.stringify(editing.gestureStart)!==JSON.stringify(editing.options))rememberImage(editing.gestureStart);
+ editing.gestureStart=null;
  updateImageFields();
- scheduleImagePreview();
 }
 
 function imageHistory(from,to) {
  if(!editing[from].length)return;
  editing[to].push(editing.options);
  editing.options=editing[from].pop();
- updateImageFields();
- scheduleImagePreview();
+ updateImageFields();scheduleImagePreview();
+}
+
+function rotatePhoto(clockwise){
+ const o=editing.options;
+ changeImage(clockwise?{rotation:(o.rotation+90)%360,left:1-o.bottom,right:1-o.top,
+  top:o.left,bottom:o.right,x:1-o.y,y:o.x}:{rotation:(o.rotation+270)%360,
+  left:o.top,right:o.bottom,top:1-o.right,bottom:1-o.left,x:o.y,y:1-o.x});
 }
 
 function scheduleImagePreview() {
  const current=editing;
  current.version++;
  current.finished=null;
- $('#apply-image').disabled=true;
- $('#thermal-preview').hidden=true;
+ $('#apply-image').disabled=false;
  $('#image-preview-status').textContent='Updating thermal preview…';
- clearTimeout(liveTimer);
- if(current.controller)current.controller.abort();
- liveTimer=setTimeout(async()=>{
-  if(current!==editing)return;
-  const version=current.version;
-  const opts={...current.options};
-  const controller=new AbortController();
-  current.controller=controller;
-  lastImageRequest=Date.now();
-  try{
-   const res=await fetch('/api/image/prepare',{method:'POST',
-    headers:{'Content-Type':'application/octet-stream','X-FMI-Image-Options':JSON.stringify(opts)},
-    body:current.source,signal:controller.signal});
-   const data=await responseData(res);
-   if(editing!==current||version!==current.version)return;
-   if(!data.image||!data.preview||data.image.length>131072)throw Error('Missing thermal preview');
-   current.finished=data;
-   const preview=$('#thermal-preview');
-   const printable=printableWidth();
-   preview.src='data:image/png;base64,'+data.preview;
-   preview.style.width=(100*data.width/printable)+'%';
-   alignPreview(preview,opts.align);
-   preview.hidden=false;
-   $('#image-preview-status').textContent=data.width+' × '+data.height+' dots on a '+printable+'-dot print area';
-   $('#apply-image').disabled=false;
-  }catch(err){
-   if(editing===current&&version===current.version){
-    $('#image-preview-status').textContent=err.message;
-    $('#image-retry').hidden=false;
-   }
-  }
- },Math.max(320,lastImageRequest+1900-Date.now()));
  $('#image-retry').hidden=true;
+ cropEditor.queue();
+ clearTimeout(liveTimer);
+ if(!current.inFlight)liveTimer=setTimeout(()=>requestThermalImage(current),160);
+}
+
+async function requestThermalImage(current){
+ if(editing!==current||current.inFlight)return;
+ const version=current.version,options={...current.options,alpha:Boolean(current.onApply),
+  source_proxy:Boolean(current.proxy)};
+ const controller=new AbortController();
+ current.controller=controller;current.inFlight=true;
+ try{
+  const response=await fetch('/api/image/prepare',{method:'POST',
+   headers:{'Content-Type':'application/octet-stream','X-FMI-Image-Options':JSON.stringify(options)},
+   body:current.source,signal:controller.signal});
+  const data=await responseData(response);
+  if(editing!==current)return;
+  if(data.source_preview&&current.proxy){
+   const proxy=new Image();proxy.src='data:image/jpeg;base64,'+data.source_preview;
+   await proxy.decode();
+   if(editing===current&&current.proxy){current.proxy=false;cropEditor.setSource(proxy);$('#crop-hint').textContent='Drag the box or its corners to crop.'}
+  }
+  if(version!==current.version)return;
+  if(!data.image||!data.preview||data.image.length>131072)throw Error('Missing thermal preview');
+  const candidate=new Image();candidate.src='data:image/png;base64,'+data.preview;
+  await candidate.decode();
+  if(editing!==current||version!==current.version)return;
+  current.finished=data;
+  const visual=$('#thermal-preview'),paper=printableWidth();
+  visual.src=candidate.src;
+  visual.style.width=(100*data.width/paper)+'%';
+  visual.style.justifySelf=options.align==='left'?'start':options.align==='right'?'end':'center';
+  visual.hidden=false;
+  $('#image-preview-status').textContent=data.width+' × '+data.height+' dots on a '+paper+'-dot print area';
+  $('#apply-image').textContent='Apply image';
+  if(current.apply)applyCurrentImage();
+ }catch(err){
+  if(editing===current&&version===current.version){
+   current.apply=false;
+   $('#apply-image').textContent='Apply image';
+   $('#image-preview-status').textContent=err.message;
+   $('#image-retry').hidden=false;
+  }
+ }finally{
+  current.inFlight=false;
+  if(editing===current&&version!==current.version){
+   clearTimeout(liveTimer);
+   liveTimer=setTimeout(()=>requestThermalImage(current),160);
+  }
+ }
+}
+
+function applyCurrentImage(){
+ const {row,source,options,finished,onApply}=editing;
+ if(!finished){
+  editing.apply=true;
+  $('#apply-image').textContent='Applying when ready…';
+  clearTimeout(liveTimer);
+  requestThermalImage(editing);
+  return;
+ }
+ const result={image:finished.image,mask:finished.mask||'',preview:finished.preview,fullWidth:options.fit==='maximum',
+  resizeToFit:false,source,imageOptions:{...options},width:finished.width,height:finished.height};
+ if(onApply)onApply(result);
+ else{
+  Object.assign(row,result);
+  row.querySelector('[data-item=align]').value=options.align;
+  updateRowImage(row);
+ }
+ $('#image-editor').close();
 }
 
 function initImageEditor() {
  const dialog=$('#image-editor');
- // Ignore Enter on slider/number fields. The explicit Apply button commits a preview.
+ cropEditor=new PhotoCrop($('#crop-canvas'),()=>editing?.options,liveImageChange,changeImage);
+ $('#crop-ratio').onchange=e=>cropEditor.preset(e.target.value);
+ $('#crop-tool').onchange=e=>{
+  if(e.target.value==='photo'&&editing.options.zoom===1)changeImage({zoom:1.25});
+ };
  $('#image-options').onsubmit=e=>e.preventDefault();
  $('#image-options').oninput=e=>{
   const field=e.target;
   if(!field.name)return;
-  // Dragging sends live previews. Record a single undo step on release.
-  if(field.type==='range'){
-   const result={...editing.options,[field.name]:Number(field.value)};
-   if(!editing.rangeStart)editing.rangeStart=editing.options;
-   editing.options=result;
-   scheduleImagePreview();
-  }else{
-   changeImage({[field.name]:field.type==='checkbox'?field.checked:
+  if(field.type==='range')liveImageChange({[field.name]:Number(field.value)});
+  else if(field.name==='flip_x'||field.name==='flip_y'){
+   const o=editing.options,axis=field.name==='flip_x';
+   changeImage(axis?{flip_x:field.checked,left:1-o.right,right:1-o.left,x:1-o.x}:
+                    {flip_y:field.checked,top:1-o.bottom,bottom:1-o.top,y:1-o.y});
+  }else changeImage({[field.name]:field.type==='checkbox'?field.checked:
     field.type==='number'?Number(field.value):field.value});
-  }
  };
- $('#image-options').onchange=e=>{
-  if(e.target.type==='range'&&editing.rangeStart){
-   editing.past.push(editing.rangeStart);
-   if(editing.past.length>50)editing.past.shift();
-   editing.rangeStart=null;
-   editing.future=[];
-   updateImageFields();
-  }
- };
- $('#rotate-left').onclick=()=>changeImage({rotation:(editing.options.rotation+270)%360});
- $('#rotate-right').onclick=()=>changeImage({rotation:(editing.options.rotation+90)%360});
+ $('#image-options').onchange=e=>{if(e.target.type==='range')finishImageGesture()};
+ $('#rotate-left').onclick=()=>rotatePhoto(false);
+ $('#rotate-right').onclick=()=>rotatePhoto(true);
  $('#image-undo').onclick=()=>imageHistory('past','future');
  $('#image-redo').onclick=()=>imageHistory('future','past');
- $('#image-reset').onclick=()=>changeImage(editing.initial);
+ $('#image-reset').onclick=()=>{cropEditor.ratio='free';$('#crop-ratio').value='free';changeImage(editing.original)};
  $('#image-retry').onclick=scheduleImagePreview;
  $('#cancel-image').onclick=()=>dialog.close();
- $('#apply-image').onclick=()=>{
-  const {row,source,options,finished}=editing;
-  if(!finished)return;
-  row.image=finished.image;
-  row.preview=finished.preview;
-  row.fullWidth=options.fit==='maximum';
-  row.resizeToFit=false;
-  row.source=source;
-  row.imageOptions={...options};
-  row.querySelector('[data-item=align]').value=options.align;
-  updateRowImage(row);
-  dialog.close();
- };
+ $('#apply-image').onclick=applyCurrentImage;
  dialog.onclose=()=>{
   clearTimeout(liveTimer);
   editing?.controller?.abort();
+  editing?.bitmap?.close();
+  cropEditor.setSource(null);
   editing=null;
-  const preview=$('#thermal-preview');
-  preview.hidden=true;
-  preview.removeAttribute('src');
+  $('#apply-image').textContent='Apply image';
  };
 }
 
@@ -309,28 +401,56 @@ function alignPreview(element,align) {
 
 const barcodeCache=new Map();
 let barcodeTimer;
+const $all=(selector)=>[...document.querySelectorAll(selector)];
 
-function barcodePreview(item, target) {
- const key=JSON.stringify([printableWidth(),item]);
+function basicBarcodeMessage(item){
+ const text=item.text||'';
+ if(!text.trim())return 'Enter '+itemTypes[item.type]+' content';
+ if(item.type==='ean13'){
+  if(!/^[0-9]{12,13}$/.test(text))return 'EAN-13 needs 12 digits plus an optional check digit.';
+  const check=(10-[...text.slice(0,12)].reduce((sum,d,i)=>sum+Number(d)*(i%2?3:1),0)%10)%10;
+  if(text.length===13&&Number(text[12])!==check)return 'EAN-13 check digit should be '+check+'.';
+ }
+ if(!/^[ -~]+$/.test(text))return 'Use printable ASCII: letters, numbers, spaces and punctuation.';
+ return '';
+}
+
+function barcodePreview(item, target, feedback, key){
  if(!barcodeCache.has(key)){
   if(barcodeCache.size>=50)barcodeCache.delete(barcodeCache.keys().next().value);
   barcodeCache.set(key,api('/api/barcode/preview','POST',item));
  }
- return barcodeCache.get(key).then(data=>{
-  const svg=document.createElement('img');
-  svg.alt=itemTypes[item.type]+': '+item.text;
-  svg.src='data:image/png;base64,'+data.image;
-  svg.style.width=(100*data.width/printableWidth())+'%';
-  alignPreview(svg,item.align);
+ return barcodeCache.get(key).then(async data=>{
+  const image=new Image();
+  image.alt=itemTypes[item.type]+': '+item.text;
+  image.src='data:image/png;base64,'+data.image;
+  await image.decode();
+  if(!target.isConnected||target.barcodeKey!==key)return;
+  alignPreview(image,item.align);
   const quiet=(100*data.quiet/printableWidth())+'cqw';
   target.style.paddingInline=quiet;
   target.style.marginBlock=quiet;
-  svg.style.width=(100*data.width/(printableWidth()-2*data.quiet))+'%';
-  target.replaceChildren(svg);
+  image.style.width=(100*data.width/(printableWidth()-2*data.quiet))+'%';
+  target.replaceChildren(image);
+  target.barcodeReady=key;
+  feedback.classList.remove('error');
+  feedback.textContent=item.text.length+' characters · '+data.bytes+' bytes'+
+   (data.capacity!==null&&item.type!=='ean13'?' · '+Math.max(0,data.capacity-data.bytes)+' left':'');
  }).catch(err=>{
-  target.textContent=err.message;
+  if(target.isConnected&&target.barcodeKey===key){
+   feedback.textContent=err.message;
+   feedback.classList.add('error');
+   if(!target.querySelector('img'))target.textContent='Code needs attention';
+  }
   barcodeCache.delete(key);
  });
+}
+
+function downloadReceiptJson(data, filename){
+ const blob=new Blob([JSON.stringify(data)],{type:'application/json'});
+ const url=URL.createObjectURL(blob),link=document.createElement('a');
+ link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
 function drawCustom() {
@@ -341,14 +461,36 @@ function drawCustom() {
  preview.style.setProperty('--dot',(100/width)+'cqw');
  preview.style.marginLeft=(100*settings.print_margin_left/512)+'%';
  preview.style.width=(100*width/512)+'%';
- preview.replaceChildren();
- const header=document.createElement('div');
- header.textContent=[d.title||'',d.subtitle||'','--------------------------------'].filter(Boolean).join('\n');
- preview.append(header);
+ if(!preview.head){
+  preview.head=document.createElement('div');preview.foot=document.createElement('div');
+  preview.append(preview.head,preview.foot);
+ }
+ preview.head.textContent=[d.title||'',d.subtitle||'','--------------------------------'].filter(Boolean).join('\n');
+ const rows=[...$('#lines').children],active=new Set(rows.map(row=>row.paperBlock));
+ for(const block of [...preview.children]){
+  if(block!==preview.head&&block!==preview.foot&&!active.has(block))block.remove();
+ }
  const barcodeRequests=[];
+ let previous=preview.head;
  for(const [index,item] of d.lines.entries()){
-  const block=document.createElement('div');
-  const content=document.createElement('div');
+  const row=rows[index];
+  if(!row.paperBlock){
+   row.paperBlock=document.createElement('div');row.paperBlock.append(document.createElement('div'));
+  }
+  const block=row.paperBlock,content=block.firstChild;
+  if(previous.nextSibling!==block)previous.after(block);
+  previous=block;
+  const key=JSON.stringify([width,item,row.preview||'']);
+  const changed=block.paperKey!==key;
+  block.paperKey=key;
+  const barcode=barcodeTypes.has(item.type);
+  if(!changed&&!barcode)continue;
+  if(!barcode||!barcodeTypes.has(block.paperType)){
+   content.replaceChildren();
+   content.removeAttribute('style');content.className='';
+   content.barcodeReady='';
+  }
+  block.paperType=item.type;
   block.style.paddingBlock=(100*(item.padding||0)/width)+'cqw';
   content.style.textAlign=item.align||'left';
   if(item.type==='image'&&item.image){
@@ -370,9 +512,19 @@ function drawCustom() {
    else shape.style.background='linear-gradient(black,black) center / 100% '+weight+' no-repeat';
    if(item.type==='separator')shape.style.background='repeating-linear-gradient(90deg,#000 0 '+weight+',transparent 0 calc(3 * '+weight+')) center / 100% '+weight+' no-repeat';
    content.append(shape);
-  }else if(barcodeTypes.has(item.type)){
-   content.textContent=item.text?itemTypes[item.type]+' preview…':'Enter '+itemTypes[item.type]+' content';
-   if(item.text)barcodeRequests.push([item,content]);
+  }else if(barcode){
+   const feedback=row.querySelector('.barcode-feedback');
+   const problem=basicBarcodeMessage(item);
+   content.barcodeKey=key;
+   if(content.barcodeReady!==key){
+    if(!content.querySelector('img'))content.textContent=itemTypes[item.type];
+    if(changed){
+     const bytes=new TextEncoder().encode(item.text).length;
+     feedback.textContent=problem||item.text.length+' characters · '+bytes+' bytes';
+     feedback.classList.toggle('error',Boolean(problem));
+    }
+    if(!problem)barcodeRequests.push([item,content,feedback,key]);
+   }
   }else{
    let text = item.type==='rule'?'--------------------------------':item.type==='blank'?'\u00a0':
     item.type==='pair'?item.label+': '+item.text:item.type==='heading'?item.text.toUpperCase():
@@ -390,6 +542,12 @@ function drawCustom() {
       const span=document.createElement('span');span.textContent=value;content.append(span);
      }
      text=null;
+    }else if(item.type==='columns'){
+     content.classList.add('pair-columns');
+     for(const value of item.cells){
+      const span=document.createElement('span');span.textContent=value;content.append(span);
+     }
+     text=null;
     }else if(item.rotation==='90'){
      for(const char of text){
       const span=document.createElement('span');span.textContent=char===' '?'\u00a0':char;
@@ -400,16 +558,13 @@ function drawCustom() {
    }
    if(text!==null)content.textContent=text;
   }
-  block.append(content);
-  preview.append(block);
  }
- const footer=document.createElement('div');
- footer.textContent='--------------------------------\n'+(d.footer||'');preview.append(footer);
+ preview.foot.textContent='--------------------------------\n'+(d.footer||'');
  clearTimeout(barcodeTimer);
  barcodeTimer=setTimeout(async()=>{
-  for(const [item,target] of barcodeRequests){
-   if(!target.isConnected)return;
-   await barcodePreview(item,target);
+  for(const [item,target,feedback,key] of barcodeRequests){
+   if(!target.isConnected||target.barcodeKey!==key)continue;
+   if(target.barcodeReady!==key)await barcodePreview(item,target,feedback,key);
   }
- },250);
+ },170);
 }

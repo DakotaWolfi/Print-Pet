@@ -51,7 +51,7 @@ def mobile_guest(browser, url, root, code):
     expect(page.locator("#challenge-code")).to_have_value(code)
     assert urlsplit(page.url).fragment == "fines"
     expect(page.get_by_role("link", name="Settings")).to_be_hidden()
-    page.get_by_role("link", name="Custom Receipt", exact=True).click()
+    page.get_by_role("link", name="Receipt Designer", exact=True).click()
     expect(page.locator("#challenge-code")).to_have_value(code)
     page.get_by_role("button", name="Add receipt element").click()
     row = page.locator(".line-editor").last
@@ -80,6 +80,7 @@ def mobile_guest(browser, url, root, code):
     row.get_by_label("Element").select_option("datamatrix")
     row.get_by_label("Content").fill("FMI PRINT PET")
     expect(page.locator("#custom-preview img").last).to_have_attribute("alt", "DataMatrix: FMI PRINT PET")
+    page.locator("#receipt-templates summary").click()
     with page.expect_download() as download:
         page.get_by_role("button", name="Export JSON").click()
     exported = root / "mobile-receipt.json"

@@ -2,7 +2,7 @@
 
 A standalone thermal receipt kiosk for the Orange Pi Zero 3W. The Epson TM-T88VI connects over a dedicated wired network. Visitors open the guest interface over event Wi-Fi, from the e-paper QR or by tapping the ST25DV16K tag.
 
-See the [Creative Receipts guide](CREATIVE_RECEIPTS.md) for the receipt designer, temporary passes, diagnostics, deployment and rollback.
+See [Creative Freedom](CREATIVE_FREEDOM.md) for Receipt Designer, Meme Studio and the shared visual crop editor. The [Creative Receipts guide](CREATIVE_RECEIPTS.md) for the receipt designer, temporary passes, diagnostics, deployment and rollback.
 
 ## Quick start
 

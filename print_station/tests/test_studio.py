@@ -1,0 +1,186 @@
+import base64
+import io
+import json
+import math
+import tempfile
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+
+import app
+import graphics
+import receipt_layout as layout
+import studio_layout as studio
+
+
+def obj(kind, ident, x, y, w, h, **attrs):
+    return dict(type=kind, id=ident, x=x, y=y, w=w, h=h, rotation=0, **attrs)
+
+
+def design(*objects, width=512, length=0):
+    return {"version": 1, "width": width, "length": length, "title": "Lab artwork", "objects": list(objects)}
+
+
+def image_from(encoded):
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+        return image.copy()
+
+
+class StudioTests(unittest.TestCase):
+    def test_layer_order_and_transparency(self):
+        art = Image.new("1", (40, 40), 1)
+        ImageDraw.Draw(art).rectangle((0, 0, 19, 39), fill=0)
+        alpha = Image.new("1", (40, 40), 0)
+        ImageDraw.Draw(alpha).rectangle((0, 0, 19, 39), fill=1)
+        panel = obj("rectangle", "background", 60, 60, 80, 80, filled=True)
+        white = obj("rectangle", "white", 60, 60, 60, 60, opaque=True)
+        picture = obj("image", "picture", 60, 60, 40, 40, image=studio.png(art),
+                      mask=studio.png(alpha), transparent=True)
+        _, result = studio.compose(design(panel, white, picture), app.DEFAULT)
+        self.assertEqual(result.getpixel((45, 60)), 0)
+        self.assertEqual(result.getpixel((75, 60)), 255)
+        self.assertEqual(result.getpixel((22, 60)), 0)
+        _, reordered = studio.compose(design(white, picture, panel), app.DEFAULT)
+        self.assertEqual(reordered.getpixel((75, 60)), 0)
+
+    def test_text_over_photo_and_rotated_stamp(self):
+        background = obj("image", "photo", 190, 100, 280, 160, image=studio.png(Image.new("1", (100, 80), 0)))
+        text = obj("text", "text", 180, 70, 200, 52, text="Lab note", size=26, inverse=True, opaque=True)
+        stamp = obj("stamp", "stamp", 260, 122, 174, 50, text="WARNING", bold=True, size=25)
+        stamp["rotation"] = 340
+        preview = studio.compose(design(background, text, stamp), app.DEFAULT, preview=True)
+        authoritative = image_from(preview["image"])
+        self.assertLess(authoritative.crop((125, 46, 240, 90)).histogram()[0], 5000)
+        self.assertIn("stamp", preview["tiles"])
+        self.assertFalse(preview["warnings"])
+
+    def test_side_by_side_qr_quiet_zones_and_final_scan(self):
+        left = obj("qr", "left", 95, 70, 120, 120, text="LEFT 40C3", module=3, ecc="H")
+        right = obj("qr", "right", 248, 70, 120, 120, text="RIGHT 40C3", module=2, ecc="M")
+        right["rotation"] = 90
+        preview = studio.compose(design(left, right), app.DEFAULT, preview=True)
+        self.assertEqual(preview["warnings"], {})
+        final = image_from(preview["image"]).convert("L")
+        symbols = layout.zxing().read_barcodes(final)
+        self.assertEqual({item.text for item in symbols}, {"LEFT 40C3", "RIGHT 40C3"})
+        for code in (left, right):
+            tile = image_from(preview["tiles"][code["id"]])
+            self.assertEqual(tile.getpixel((0, 0)), (255, 255, 255, 255))
+            self.assertGreater(preview["capacities"][code["id"]], len(code["text"]))
+
+    def test_overlapped_qr_warns_but_remains_deliberately_printable(self):
+        code = obj("qr", "code", 95, 70, 120, 120, text="Partial view", module=3)
+        overlay = obj("rectangle", "overlay", 95, 70, 80, 80, filled=True)
+        document = design(code, overlay)
+        preview = studio.compose(document, app.DEFAULT, preview=True)
+        self.assertIn("code", preview["warnings"])
+        _, output = studio.compose(document, app.DEFAULT)
+        self.assertEqual(output.size, (512, 130))
+
+    def test_moving_objects_expands_paper_without_trailing_space(self):
+        shape = obj("frame", "shape", 60, 1430, 80, 60)
+        normalized, output = studio.compose(design(shape), app.DEFAULT)
+        self.assertEqual(normalized["length"], 0)
+        self.assertEqual(output.height, 1460)
+        self.assertEqual(studio.compose(design(shape, length=1550), app.DEFAULT)[1].height, 1550)
+
+    def test_preview_is_same_guarded_pixels_as_both_wire_formats(self):
+        picture = obj("image", "photo", 256, 545, 512, 1090, image=studio.png(Image.new("1", (512, 1024), 1)))
+        stamp = obj("stamp", "stamp", 110, 1070, 130, 36, text="HI", size=20)
+        for mode in ("legacy", "modern"):
+            with self.subTest(mode=mode):
+                conf = dict(app.DEFAULT, graphics_mode=mode)
+                doc = design(picture, stamp)
+                _, image = studio.compose(doc, conf)
+                raw = studio.encode(image, mode)
+                expected = b"".join(graphics.encode(part, mode, "left", legacy_feed=False)
+                                    for part in studio.strips(image))
+                self.assertEqual(raw, expected)
+                preview = image_from(studio.compose(doc, conf, preview=True)["image"])
+                for i, part in enumerate(studio.strips(image)):
+                    y = i * graphics.MAX_HEIGHT
+                    self.assertEqual(preview.crop((0, y, 512, y + part.height)).tobytes(),
+                                     graphics.thermal_preview(part, mode).tobytes())
+
+    def test_strict_types_and_bounds(self):
+        shape = obj("frame", "shape", 70, 70, 80, 80)
+        for invalid in (dict(shape, rotation=90, x=20), dict(shape, y=5000),
+                        dict(shape, rotation=math.nan), dict(shape, type="script"),
+                        dict(shape, w=514), dict(shape, type="image", image="https://example.invalid/a.png")):
+            with self.subTest(case=invalid), self.assertRaises(ValueError):
+                studio.compose(design(invalid), app.DEFAULT)
+        with self.assertRaisesRegex(ValueError, "Duplicate object"):
+            studio.compose(design(shape, shape), app.DEFAULT)
+
+    def test_receipt_conversion_preserves_blocks_and_columns(self):
+        receipt = app.validate_custom({"title": "Order", "subtitle": "FMI", "footer": "THANKS", "lines": [
+            {"type":"columns","cells":["Qty","Item","Price"]},
+            {"type":"pair","label":"Total","text":"CHF 3","pair_layout":"columns","bold":True},
+            {"type":"blank"}, {"type":"separator"}, {"type":"frame","width":50},
+            {"type":"text","text":"Turn","rotation":"90"},
+            {"type":"qr","text":"Example","module":2},
+            {"type":"image","image":studio.png(Image.new("1",(75,40),1))}
+        ]}, app.DEFAULT)
+        converted = studio.convert(receipt, app.DEFAULT)
+        self.assertEqual(converted["version"], 1)
+        items = converted["objects"]
+        self.assertEqual([item["text"] for item in items if item["type"] == "text"], [
+            "Order","FMI","Qty","Item","Price","Total","CHF 3","Turn","THANKS"])
+        self.assertTrue(next(item for item in items if item.get("text")=="Turn")["glyph_rotate"])
+        self.assertEqual({item["type"] for item in items}, {"text","separator","frame","qr","image"})
+        round_trip = json.loads(json.dumps(converted))
+        self.assertEqual(studio.validate(round_trip, app.DEFAULT), converted)
+        self.assertIn(b"Qty", app.make_custom_receipt(receipt, app.DEFAULT))
+        studio.compose(round_trip, app.DEFAULT, preview=True)
+
+    def test_capacity_ecc_module_limits_and_fixed_formats(self):
+        self.assertLess(layout.qr_capacity(120, 3, "H"), layout.qr_capacity(120, 3, "L"))
+        self.assertLess(layout.qr_capacity(120, 4, "M"), layout.qr_capacity(120, 2, "M"))
+        code = obj("qr", "qr", 160, 160, 280, 280, text="Z"*150, ecc="L", module=2)
+        studio.compose(design(code), app.DEFAULT)
+        with self.assertRaisesRegex(ValueError, "over capacity"):
+            studio.compose(design(dict(code,w=50,h=50)), app.DEFAULT)
+        with self.assertRaisesRegex(ValueError, "check digit"):
+            layout.barcode_text("ean13","4006381333939")
+
+
+class LiveNetworkRegressionTests(unittest.TestCase):
+    def test_ip_address_query_preserves_ether_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            links = Path(directory)
+            name = "enx00e04c1f0e50"
+            (links / name / "device").mkdir(parents=True)
+            addresses = [{"ifindex":7,"ifname":name,"flags":["UP"],"link_type":"ether",
+                          "address":"00:e0:4c:1f:0e:50",
+                          "addr_info":[{"family":"inet","local":"10.88.77.1","prefixlen":24}]}]
+            def address_list(args, **kwargs):
+                if "-4" in args:
+                    return json.dumps([{k:v for k,v in addresses[0].items() if k != "link_type"}])
+                return json.dumps(addresses)
+            with patch.object(app, "Path", return_value=links), patch.object(app.subprocess,"check_output",side_effect=address_list):
+                self.assertEqual(app.printer_interface(dict(app.DEFAULT)), name)
+                addresses[0].pop("link_type")
+                with self.assertRaises(app.printer_status.AdapterUnavailable):
+                    app.printer_interface(dict(app.DEFAULT))
+
+    def test_automatic_printer_does_not_use_stale_host(self):
+        conf = dict(app.DEFAULT, printer_interface="", printer_mac="", printer_host="192.168.50.2")
+        iface = "enx00e04c1f0e50"
+        route = json.dumps([{"dev":iface,"prefsrc":"10.88.77.1"}])
+        with patch.object(app,"printer_interface",return_value=iface), patch.object(app,"printer_dhcp_address",return_value="10.88.77.30"), \
+             patch.object(app,"automatic_printer_leases",return_value=[]), patch.object(app.subprocess,"check_output",return_value=route), \
+             patch.object(app.socket,"socket") as sock:
+            _, details = app.connect_printer(conf)
+            self.assertEqual(details["ip"], "10.88.77.30")
+            sock.return_value.connect.assert_called_once_with(("10.88.77.30", 9100))
+
+    def test_density_read_only_response(self):
+        from unittest.mock import Mock
+        reader=Mock()
+        reader.query.return_value=b"'5\x1f100"
+        self.assertEqual(app.printer_status.read_density(reader),100)
+        reader.query.assert_called_once_with(b"\x1d(E\x02\x00\x06\x05",0x37)
+        reader.query.return_value=b"'5\x1f141"
+        self.assertIsNone(app.printer_status.read_density(reader))

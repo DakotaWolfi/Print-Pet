@@ -1,4 +1,5 @@
 import concurrent.futures
+from contextlib import closing
 import json
 from pathlib import Path
 import queue
@@ -29,7 +30,7 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(len(token), 32)
             receipt_store.issue_pass(token, 3, 600)
         self.assertEqual(len(set(tokens)), len(tokens))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             hashes = {r[0] for r in db.execute("SELECT token_hash FROM print_passes")}
             self.assertEqual(hashes, {print_pass.digest(token) for token in tokens})
         self.assertFalse(set(tokens) & set(str(row) for row in receipt_store.passes()))
@@ -51,7 +52,7 @@ class StoreTests(unittest.TestCase):
         token = print_pass.generate()
         new_pass = receipt_store.issue_pass(token, 5, 600)
         receipt_store.record("fine", {}, token=token)
-        with receipt_store.connection() as db:
+        with closing(receipt_store.connection()) as db:
             self.assertEqual(db.execute("SELECT remaining FROM print_passes").fetchone()[0], 4)
         self.assertTrue(receipt_store.revoke_pass(new_pass["id"]))
         with self.assertRaises(print_pass.InvalidPass) as error:
@@ -75,6 +76,16 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(receipt_store.get_job(1)["state"], "failed")
         self.assertEqual(receipt_store.passes()[0]["remaining"], 0)
 
+    def test_non_expiring_pass_survives_reopening_until_exhausted(self):
+        token = print_pass.generate()
+        receipt_store.issue_pass(token, 2, None, now=100)
+        with receipt_store.transaction() as db:
+            print_pass.consume(db, token, now=1_000_000_000)
+        self.assertEqual(receipt_store.passes(now=1_100_000_000)[0]["expires"], 0)
+        self.assertEqual(receipt_store.passes(now=1_100_000_000)[0]["remaining"], 1)
+        receipt_store.record("fine", {}, token=token)
+        self.assertEqual(receipt_store.passes()[0]["state"], "exhausted")
+
     def test_failed_record_does_not_debit_pass(self):
         token = print_pass.generate()
         receipt_store.issue_pass(token, 3, 600)
@@ -83,7 +94,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(receipt_store.passes()[0]["remaining"], 3)
 
     def test_backup_keeps_prior_history_and_schema(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("""CREATE TABLE receipts (id INTEGER PRIMARY KEY, created INTEGER,
                 finished INTEGER, kind TEXT, payload BLOB, state TEXT, error TEXT)""")
             db.execute("INSERT INTO receipts VALUES(1,1,2,'fine',?,'printed','')",
@@ -91,7 +102,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(receipt_store.get_job(1)["receipt"]["message"], "old receipt")
         backup = self.db.with_suffix(".pre-creative-receipts.sqlite3")
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
-        with sqlite3.connect(backup) as db:
+        with closing(sqlite3.connect(backup)) as db:
             tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
         self.assertEqual(tables, ["receipts"])
 
@@ -183,6 +194,28 @@ class PassHTTPTests(unittest.TestCase):
         status, error = self.request("/api/print", {**self.fine,"print_pass":issued["token"]})
         self.assertEqual((status, error["code"]), (403, "pass_revoked"))
         self.assertNotIn("token", self.request("/api/passes", admin=True)[1]["passes"][0])
+
+    def test_per_pass_override_and_no_time_limit(self):
+        status, record = self.request("/api/bypass", {"pass_max_prints": 4, "pass_duration_minutes": None}, admin=True)
+        self.assertEqual((status, record["maximum"], record["expires"]), (201, 4, 0))
+        self.assertEqual(self.conf["pass_max_prints"], 3)
+        self.assertEqual(self.conf["pass_duration_minutes"], 10)
+        self.assertEqual(self.request("/api/print", {**self.fine, "print_pass": record["token"]})[0], 202)
+        self.assertEqual(receipt_store.passes()[0]["remaining"], 3)
+
+    def test_studio_uses_existing_holder_and_audit_queue(self):
+        issued = self.issue()
+        document = {"version": 1, "width": 512, "title": "Lab warning", "length": 0, "objects": [
+            {"id": "one", "type": "text", "x": 80, "y": 40, "w": 140, "h": 55,
+             "rotation": 0, "size": 24, "text": "KEEP OUT"}]}
+        status, queued = self.request("/api/studio", {"design": document,"print_pass":issued["token"]})
+        self.assertEqual(status, 202)
+        self.assertEqual(receipt_store.passes()[0]["remaining"], 2)
+        record = receipt_store.get_job(queued["id"])["receipt"]
+        self.assertEqual(record["design_mode"], "studio")
+        self.assertEqual(record["design"]["objects"][0]["text"], "KEEP OUT")
+        self.assertEqual(self.request("/api/history")[0], 403)
+        self.assertEqual(self.request("/api/history", admin=True)[0], 200)
 
     def test_printer_unavailability_is_json_and_does_not_debit(self):
         token = self.issue()["token"]

@@ -9,6 +9,10 @@ old=$(git rev-parse HEAD)
 new=$(git rev-parse origin/feature/fmi-print-station)
 test "$old" != "$new" || { echo 'Already current'; exit 0; }
 git merge-base --is-ancestor "$old" "$new" || { echo 'Non-fast-forward, skipping'; exit 1; }
+if ! git diff --quiet "$old" "$new" -- 'print_station/requirements*.txt' print_station/install_orangepi.sh; then
+  echo 'Update changes runtime dependencies or installation. Review and prepare them before updating manually.'
+  exit 1
+fi
 for f in app.py epaper_test.py display_epaper.py; do
   if git cat-file -e "$new:print_station/$f" 2>/dev/null; then
     git show "$new:print_station/$f" | python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'

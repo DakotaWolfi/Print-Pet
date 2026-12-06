@@ -1,5 +1,7 @@
 # FMI Print Pet — Creative Receipts
 
+For the current two-editor workflow and per-pass controls, see [Creative Freedom](CREATIVE_FREEDOM.md).
+
 ## Release notes
 
 - The Custom Receipt editor can crop, rotate, flip, adjust and dither photos. It supports text formatting, two-column pairs, frames, dividers, QR Code, Code 128, DataMatrix, EAN-13 and Aztec.
@@ -50,7 +52,7 @@ When the challenge is enabled, the e-paper QR contains the same six-digit code p
 
 NFC opens the ordinary guest page. The service checks the tag on startup and when the configured guest destination changes. It writes only if the saved NDEF URL differs. Print-code rotation and pass issuance leave the NDEF message alone. A paired PT35's owner jobs use the existing authenticated local mailbox.
 
-An administrator can issue or revoke passes in **Settings → Temporary print passes**. A pass is valid until its exact expiry, final accepted job or revocation. Its case-sensitive token and shareable QR are shown at issuance. The overview displays recent pass records without tokens. Existing passes keep their own limits after changing the defaults. An explicitly supplied pass is validated and charged even when the guest challenge is disabled. With the challenge off, visitors may also submit as ordinary guests with an empty pass field. Acceptance consumes one use in the same transaction that creates the receipt record. Input, rate-limit, queue and preflight rejections preserve the allowance. Accepted jobs keep their debit after an ambiguous printer failure or service restart. Obsolete 10-character passes are invalid on this release.
+An administrator can issue or revoke passes in **Settings → Temporary print passes**. Each issuance selects its own allowance and optional time limit. A pass is valid until its configured expiry, final accepted job or revocation. Its case-sensitive token and shareable QR are shown at issuance. The overview displays recent pass records without tokens. Existing passes keep their own limits after changing the defaults. An explicitly supplied pass is validated and charged even when the guest challenge is disabled. With the challenge off, visitors may also submit as ordinary guests with an empty pass field. Acceptance consumes one use in the same transaction that creates the receipt record. Input, rate-limit, queue and preflight rejections preserve the allowance. Accepted jobs keep their debit after an ambiguous printer failure or service restart. Obsolete 10-character passes are invalid on this release.
 
 **Printer diagnostics** shows the detected model, firmware, available MAC and IP, wired interface, status, paper and cover sensors, errors, counters, graphics mode and communication timestamps. The station polls while idle about every 25 seconds. Refresh reads detailed identification and counters on the same serialized wire used by the print worker. A reachable printer may report offline, a fault or an unknown value. Sensor values unsupported by the printer or unavailable while the lid is open may appear as **Unknown**.
 

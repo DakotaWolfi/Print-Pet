@@ -75,8 +75,21 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
             if image.format not in FORMATS:
                 raise ValueError("Unsupported image type")
             source_width, source_height = image.size
-            source = transform(ImageOps.exif_transpose(image), options, width)
+            original = ImageOps.exif_transpose(image)
+            proxy = None
+            if options.get("source_proxy") is True:
+                small = original.copy()
+                small.thumbnail((700, 450), Image.Resampling.LANCZOS)
+                proxy = io.BytesIO()
+                small.convert("RGB").save(proxy, format="JPEG", quality=85)
+            source = transform(original, options, width)
             gray = composite_white(source)
+            mask = None
+            if options.get("alpha") is True and ("A" in source.getbands() or "transparency" in source.info):
+                alpha = source.convert("RGBA").getchannel("A")
+                if alpha.getextrema()[0] < 128:
+                    mask = io.BytesIO()
+                    alpha.point(lambda value: 255 if value >= 128 else 0, "1").save(mask, format="PNG", optimize=True)
         if not options or options.get("auto_contrast") is True:
             gray = ImageOps.autocontrast(gray, cutoff=1)
         gray = ImageEnhance.Brightness(gray).enhance(number(options, "brightness", 1, .1, 2))
@@ -104,7 +117,9 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
             raise ValueError("Image cannot be compressed for receipt")
         preview = io.BytesIO()
         thermal_preview(bitmap, mode).save(preview, format="PNG", optimize=True)
-        return {"image": base64.b64encode(png).decode("ascii"),
+        return {**({"mask": base64.b64encode(mask.getvalue()).decode("ascii")} if mask else {}),
+                **({"source_preview": base64.b64encode(proxy.getvalue()).decode("ascii")} if proxy else {}),
+                "image": base64.b64encode(png).decode("ascii"),
                 "preview": base64.b64encode(preview.getvalue()).decode("ascii"),
                 "width": bitmap.width, "height": bitmap.height,
                 "source_width": source_width, "source_height": source_height, "bytes": len(png)}

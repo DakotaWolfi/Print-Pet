@@ -151,6 +151,18 @@ def identify(reader, result):
             result["counters"][key] = int(data)
 
 
+
+def read_density(reader):
+    """Read monochrome density customized value 5 on the TM-T88VI."""
+    reply = reader.query(b"\x1d(E\x02\x00\x06\x05", 0x37)
+    if not reply.startswith(b"'5\x1f"):
+        return None
+    value = reply[3:]
+    if not 1 <= len(value) <= 5 or not value.isdigit():
+        return None
+    percent = int(value)
+    return percent if 70 <= percent <= 130 and percent % 5 == 0 else None
+
 def classify(status):
     if status.get("cover_open") is True:
         return "cover_open"
@@ -184,7 +196,7 @@ class Monitor:
                 return self.data
             if full:
                 self.full_checked = now
-            expected = {"model", "model_id", "manufacturer", "firmware", "counters"}
+            expected = {"model", "model_id", "manufacturer", "firmware", "counters", "configured_density"}
             result = ({k: v for k, v in self.data.items() if k in expected} if not changed else {})
             result.setdefault("counters", {})
             if full:
@@ -203,7 +215,7 @@ class Monitor:
                 result["reachable"] = True
                 result["asb"] = None
                 if result.get("ip") != self.data.get("ip"):
-                    for key in ("model", "model_id", "firmware", "manufacturer", "paper_feed_m"):
+                    for key in ("model", "model_id", "firmware", "manufacturer", "paper_feed_m", "configured_density"):
                         result.pop(key, None)
                     result["counters"] = {}
                 with connection:
@@ -228,6 +240,8 @@ class Monitor:
                     if safe_to_identify and (full or not result.get("model")) and reader.status.get("online") is True:
                         try:
                             identify(reader, result)
+                            if full and is_t88vi(result.get("model")):
+                                result["configured_density"] = read_density(reader)
                         except (OSError, EOFError, ValueError):
                             pass
                     if reader.status.get("cover_open") is True:
