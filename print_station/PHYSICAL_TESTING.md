@@ -20,11 +20,25 @@ The recovery review found a second, repeatable fault. The recovery acknowledgeme
 
 ## Uploads and drafting
 
-Use **Add photo** for files and gallery selection. On touch devices **Camera** requests the rear camera where supported by the browser. The server identifies the image from its bytes and applies EXIF orientation before producing the small crop preview. It processes the original for the thermal output. Both guest HTTP and administrator HTTPS use the same processor. JPEG, PNG and WebP require the normal Pillow installation. HEIC/HEIF requires the optional decoder below. A file above the configured upload limit or 32-megapixel pixel limit needs a lower-resolution copy. A truncated, unsupported or unreadable image produces an error in the editor.
+Use **Add photo** for files and gallery selection. On touch devices **Camera** requests the rear camera where supported by the browser. The server identifies the image from its bytes and applies EXIF orientation before producing the small crop preview. It processes the original for the thermal output. Both guest HTTP and administrator HTTPS use the same processor. JPEG, PNG and WebP require the normal Pillow installation. HEIC/HEIF requires the optional decoder below. Originals now pass through a one-shot, server-side intake (up to 256 MiB, 512 million pixels, 65,536 pixels per axis). Images exceeding a 4,096-pixel bounding box are reduced without upscaling; oversized encoded files are fitted to the configured editor upload budget. Small originals that already fit retain their exact bytes. The editor reuses the normalized copy for later adjustments and the original upload is removed after intake. Photos over one megapixel show a neutral preparation note, not a warning. Only one intake can run at a time, independently of the existing preview renderer. A truncated, unsupported or unreadable image produces an error in the editor.
 
 Enable **Multi-select**, tap the individual artwork or layer buttons, then choose **Group** or **Ungroup** next to the selection count. **Done** exits selection and **Deselect all** clears it. In fullscreen, **Layers & properties** opens a drawer. **Exit fullscreen** restores the editor. The existing template area contains the browser-local draft tools. Drafts include processed photos, transparency masks and drawn artwork. Recovery checks the artwork before replacing the current design. Larger designs still use editable JSON export. Drafts are separated by browser and site origin, so HTTP and HTTPS each keep their own local drafts.
 
 The [sticker provenance and licence](assets/STICKERS-LICENSE.md) covers the 18 new bitmap stickers and the retained names used by earlier designs.
+
+## Large photo intake
+
+On Debian, install libvips for large non-JPEG formats that cannot use the built-in JPEG shrink-on-decode path:
+
+```bash
+sudo apt install libvips-tools
+```
+
+The short-lived normalization worker uses bounded temporary files, a process memory limit on Linux, a timeout, an explicit source dimension limit and a separate concurrency slot. JPEG sources can use reduced-resolution Pillow decoding without libvips. Large non-JPEG formats depend on available codecs and may be rejected if the worker exceeds its budget. HEIC still needs the optional decoder described below. The normalized raster retains orientation, aspect ratio and alpha where supported. Imports use the same local HTTP/HTTPS and origin policy as the previous photo editor. No network service is needed for normalization.
+
+The browser sends the original compressed file once and retains only the prepared image for repeated previews. The original file is never added to server-side print history. The existing 12 MiB maximum for normal preview requests remains unchanged; the intake worker reduces its output to that configured budget. Large files can take longer over a slow wireless link.
+
+The new regression suite includes a synthetic 108 MP EXIF-rotated JPEG, transparent artwork and invalid input. Run the existing mobile-browser workflow as well, and test actual full-resolution phone photos on the station.
 
 ## Queue and active transfer recovery
 
