@@ -135,12 +135,19 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
         raise ValueError("HEIC decoding is unavailable on this station. Export the photo as JPEG or turn off high-efficiency pictures in Camera settings.")
     try:
         with Image.open(io.BytesIO(raw)) as image:
-            if image.width * image.height > MAX_PIXELS:
-                raise ValueError("Photo exceeds 32 megapixels. Try the camera’s standard resolution or share a smaller copy.")
             if image.format not in FORMATS:
                 raise ValueError("Unsupported image type")
             source_width, source_height = image.size
+            # JPEG supports reduced-resolution decoding before allocating its
+            # full raster. Keep Pillow's decompression-bomb protection enabled.
+            if not packed and image.format == "JPEG" and source_width * source_height > MAX_PIXELS:
+                scale = min(1, 4096 / max(source_width, source_height))
+                image.draft("RGB", (max(1, int(source_width * scale)), max(1, int(source_height * scale))))
+            if image.width * image.height > MAX_PIXELS:
+                raise ValueError("Photo exceeds the safe decoded pixel limit. Select a smaller copy.")
             original = ImageOps.exif_transpose(image)
+            if not packed and source_width * source_height > MAX_PIXELS:
+                original.thumbnail((4096, 4096), Image.Resampling.LANCZOS)
             if packed and (image.format != "PNG" or original.mode not in ("RGB", "RGBA") or
                            image.width > HEAD_WIDTH or image.height > max_height or image.width * image.height > MAX_PHOTO_PIXELS):
                 raise ValueError("Invalid saved photo source")
