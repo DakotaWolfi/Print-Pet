@@ -1,5 +1,4 @@
-"""Local physical-presence challenge and admin-issued short-lived passes."""
-import base64
+"""Local physical-presence challenge for the e-paper display and guest API."""
 import hashlib
 import hmac
 import os
@@ -9,7 +8,6 @@ import time
 
 KEY_PATH=Path("/home/jenna/.local/state/fmi-print-station/challenge.key")
 PERIOD=600  # ten-minute codes; one prior period accepted for slow e-paper updates
-PASS_PERIOD=300
 CODE_STATE_PATH=KEY_PATH.with_name("guest-code.json")
 
 def get_key(create=False, path=KEY_PATH):
@@ -39,17 +37,6 @@ def check_code(secret, candidate, now=None):
     if not isinstance(candidate,str) or len(candidate)!=6 or not candidate.isascii() or not candidate.isdecimal():
         return False
     return any(hmac.compare_digest(candidate,current_code(secret,(int(t//PERIOD)-d)*PERIOD)) for d in (0,1))
-
-def pass_token(secret,now=None):
-    t=time.time() if now is None else now
-    raw=_digest(secret,'owner',int(t//PASS_PERIOD))
-    return base64.b32encode(raw[:7]).decode('ascii').rstrip('=')[:10]
-
-def check_pass(secret,candidate,now=None):
-    t=time.time() if now is None else now
-    if not isinstance(candidate,str) or len(candidate)!=10:
-        return False
-    return any(hmac.compare_digest(candidate.upper(),pass_token(secret,(int(t//PASS_PERIOD)-d)*PASS_PERIOD)) for d in (0,1))
 
 def _read_code_state(path=CODE_STATE_PATH):
     """Atomic state shared by HTTP server and the e-paper display."""

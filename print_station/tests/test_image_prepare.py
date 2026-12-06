@@ -36,8 +36,8 @@ class PrepareReceiptImageTests(unittest.TestCase):
         picture=Image.new("RGB",(800,160),(110,120,130))
         output=io.BytesIO()
         picture.save(output,"PNG")
-        result=prepare_receipt_image(output.getvalue(),width=576)
-        self.assertEqual(result["width"],576)
+        result=prepare_receipt_image(output.getvalue(),width=480)
+        self.assertEqual(result["width"],480)
         self.assertLessEqual(result["height"],240)
 
     def test_3_to_2_photo_reaches_configured_width(self):
@@ -58,7 +58,7 @@ class PrepareReceiptImageTests(unittest.TestCase):
 
     def test_invalid_width_rejected(self):
         with self.assertRaises(ValueError):
-            prepare_receipt_image(b"image",width=577)
+            prepare_receipt_image(b"image",width=513)
 
     def test_invalid_brightness_rejected(self):
         with self.assertRaises(ValueError):

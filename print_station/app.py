@@ -13,12 +13,19 @@ import logging
 import os
 from pathlib import Path
 import queue
+import re
+import struct
 import socket
 import subprocess
 import threading
 import time
 import receipt_store
 import challenge
+import graphics
+import guest_access
+import print_pass
+import printer_status
+import receipt_layout
 from draft_reaction import submit as react_to_draft
 from image_prepare import prepare_receipt_image, MAX_UPLOAD
 IMAGE_PREPARE_SLOTS=threading.BoundedSemaphore(2)
@@ -42,9 +49,13 @@ DEFAULT = {
     "printer_mdns_name": "", "printer_interface": "",
     "printer_mac": "",  # empty = automatic printer selection
     "dry_run": True, "cut": True, "feed_lines": 3, "feed_mm": 50,
+    "cut_mode": "",  # empty preserves previous cut checkbox
+    "graphics_mode": "modern", "print_area_dots": 512, "print_margin_left": 0,
+    "confirm_print": True,
+    "pass_max_prints": 3, "pass_duration_minutes": 10,
     "max_message_chars": 160, "max_jobs_per_hour_per_ip": 6,
     "global_min_interval_seconds": 10, "max_queue": 8,
-    "max_images_per_receipt": 2, "image_width_dots": 384,
+    "max_images_per_receipt": 2, "image_width_dots": 512,
     "max_image_upload_mib": 12,
     "station_name": "FMI PRINT STATION", "footer": "AWOO responsibly!",
     "admin_token_env": "FMI_PRINT_ADMIN_TOKEN",
@@ -62,6 +73,60 @@ last_job_at = 0.0
 statistics = {"queued": 0, "printed": 0, "failed": 0}
 printing_now = False
 dns_jobs = queue.Queue(maxsize=64)
+printer = printer_status.Monitor()
+config_lock = threading.Lock()
+
+SETTINGS_LIMITS = {
+    "max_jobs_per_hour_per_ip": (1, 100),
+    "global_min_interval_seconds": (0, 3600),
+    "max_images_per_receipt": (1, 25),
+    "image_width_dots": (128, 512),
+    "max_image_upload_mib": (1, 12),
+    "print_area_dots": (128, 512),
+    "print_margin_left": (0, 128),
+    "pass_max_prints": (1, 50),
+    "pass_duration_minutes": (1, 1440),
+    "printer_port": (1, 65535),
+}
+IMAGE_SETTINGS = ("max_images_per_receipt", "image_width_dots", "max_image_upload_mib",
+                  "print_area_dots", "print_margin_left", "graphics_mode")
+
+
+def validate_settings(conf):
+    for key, (minimum, maximum) in SETTINGS_LIMITS.items():
+        value = conf[key]
+        if type(value) is not int and not (isinstance(value, str) and value.isascii() and value.isdecimal()):
+            raise ValueError("Invalid " + key)
+        conf[key] = int(value)
+        if not minimum <= conf[key] <= maximum:
+            raise ValueError(f"{key} must be {minimum}–{maximum}")
+    if conf["image_width_dots"] % 8:
+        raise ValueError("Image width must be in steps of 8 dots")
+    if receipt_layout.dimensions(conf)[1] < 128:
+        raise ValueError("Printable area after the left margin must be at least 128 dots")
+    if conf["graphics_mode"] not in ("modern", "legacy"):
+        raise ValueError("Unsupported graphics mode")
+    if conf["cut_mode"] not in ("", "none", "partial", "feed_partial", "paper_saving"):
+        raise ValueError("Unsupported cut mode")
+    conf["feed_mm"] = float(conf["feed_mm"])
+    if not 0 <= conf["feed_mm"] <= 200:
+        raise ValueError("Feed must be 0–200 mm")
+    conf["logo_width"] = int(conf["logo_width"])
+    if conf["logo_width"] not in (256, 384, 512):
+        raise ValueError("Logo width must be 256, 384 or 512 dots")
+    for toggle in ("cut", "dry_run", "logo_enabled", "challenge_enabled", "pet_draft_reactions", "confirm_print"):
+        if type(conf[toggle]) is not bool:
+            raise ValueError("Invalid " + toggle)
+    mac = conf["printer_mac"]
+    if not isinstance(mac, str) or (mac and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac)):
+        raise ValueError("Printer MAC must be a six-byte colon-separated address")
+    iface = conf["printer_interface"]
+    name = conf["printer_mdns_name"]
+    if not isinstance(iface, str) or (iface and not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", iface)):
+        raise ValueError("Invalid printer interface")
+    if not isinstance(name, str) or (name and not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)):
+        raise ValueError("Invalid printer mDNS name")
+
 
 def reverse_dns_worker():
     """Optional PTR lookups run outside the request and printing threads."""
@@ -98,26 +163,12 @@ def load_config(path=CONFIG_FILE):
         raise ValueError("Invalid port")
     if not 1 <= int(conf["max_message_chars"]) <= 500:
         raise ValueError("max_message_chars must be 1..500")
-    if not 1 <= int(conf["max_jobs_per_hour_per_ip"]) <= 100:
-        raise ValueError("max_jobs_per_hour_per_ip must be 1..100")
-    if not 0 <= int(conf["global_min_interval_seconds"]) <= 3600:
-        raise ValueError("global_min_interval_seconds must be 0..3600")
-    if not 1 <= int(conf["max_images_per_receipt"]) <= 25:
-        raise ValueError("max_images_per_receipt must be 1..25")
-    if not 128 <= int(conf["image_width_dots"]) <= 576 or int(conf["image_width_dots"]) % 8:
-        raise ValueError("image_width_dots must be 128..576 in steps of 8")
-    if not 1 <= int(conf["max_image_upload_mib"]) <= 12:
-        raise ValueError("max_image_upload_mib must be 1..12")
-    if int(conf["max_queue"]) < 1 or int(conf["max_queue"]) > 50:
+    if not 1 <= int(conf["max_queue"]) <= 50:
         raise ValueError("max_queue must be 1..50")
-    if int(conf["logo_width"]) not in (256, 384, 512, 576):
-        raise ValueError("logo_width must be 256, 384, 512 or 576")
-    if not isinstance(conf["printer_mac"],str) or (conf["printer_mac"] and not __import__("re").fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}",conf["printer_mac"])):
-        raise ValueError("printer_mac must be a six-byte colon-separated MAC address")
-    if conf.get("printer_mdns_name") and not conf.get("printer_interface"):
-        raise ValueError("printer_interface required for printer_mdns_name")
-    if not 0 <= int(conf["feed_mm"]) <= 200:
-        raise ValueError("feed_mm must be 0..200")
+    for key in ("image_width_dots", "logo_width"):
+        if conf[key] in (576, "576"):
+            conf[key] = 512  # former generic maximum on an Epson with a 512-dot head
+    validate_settings(conf)
     for net in conf["local_networks"]:
         ipaddress.ip_network(net, strict=False)
     if conf["access_mode"] in ("public", "both") and not conf["public_base_url"].startswith("https://"):
@@ -197,64 +248,32 @@ def make_ticket(name, message, conf, details=None, ticket_id=None, issued_at=Non
     return "\n".join(lines).encode("ascii")
 
 
-def guard_raster_pixels(dots):
-    """Neutralize embedded Epson real-time command prefixes in bitmap data.
-
-    Only changes pixel bytes, never ESC/POS framing or dimensions.
-    A legacy GS v 0 fallback; protected graphics are preferable.
-    """
-    dots=bytearray(dots)
-    for i in range(len(dots)-1):
-        if dots[i]==0x10 and dots[i+1] in (4,5,20):
-            dots[i]=0
-    if dots and dots[-1]==0x10:
-        dots[-1]=0
-    return bytes(dots)
+guard_raster_pixels = graphics.guard_raster_pixels
 
 
-def raster_image_block(png_b64, max_width=384):
-    """Decode a strictly limited PNG and emit Epson GS v 0 raster bytes."""
-    from PIL import Image, ImageOps, UnidentifiedImageError
-    try:
-        binary = base64.b64decode(png_b64, validate=True)
-        with Image.open(io.BytesIO(binary)) as im:
-            if im.format != "PNG" or im.width > max_width or im.height > 1024 or im.width < 1 or im.height < 1:
-                raise ValueError(f"Image must be a PNG at most {max_width} x 1024")
-            im.load()
-            rgba = im.convert("RGBA")
-        on_white = Image.new("RGBA", rgba.size, "white")
-        on_white.alpha_composite(rgba)
-        bw = ImageOps.grayscale(on_white.convert("RGB")).point(lambda v: 255 if v >= 150 else 0)
-        w,h=bw.size
-        stride=(w+7)//8
-        dots=bytearray(stride*h)
-        px=bw.load()
-        for y in range(h):
-            for x in range(w):
-                if px[x,y] == 0:
-                    dots[y*stride+x//8] |= 0x80 >> (x%8)
-        return bytes([27,97,1,29,118,48,0,stride&255,stride>>8,h&255,h>>8])+guard_raster_pixels(dots)+b"\n"+bytes([27,97,0])
-    except (OSError, ValueError, UnidentifiedImageError) as exc:
-        raise ValueError("Invalid custom receipt PNG") from exc
+def raster_image_block(png_b64, max_width=384, mode="legacy", align="center"):
+    return graphics.encode(graphics.decode_png(png_b64, max_width), mode, align)
+
 
 def make_custom_receipt(payload, conf):
-    """Render text and limited bitmap blocks in their requested receipt order."""
+    """Render once before queue acceptance and account for aggregate paper and heat."""
     title = clean_line(payload.get("title", "CUSTOM RECEIPT"), 48)
     subtitle = clean_line(payload.get("subtitle", ""), 64)
     footer = clean_line(payload.get("footer", conf["footer"]), 100)
     result = bytearray((title + "\n" + (subtitle+"\n" if subtitle else "") + "-"*32+"\n").encode("ascii"))
-    for item in payload.get("lines", []):
-        kind=item["type"]
-        value=clean_line(item.get("text", ""),160)
-        if kind=="image":
-            result.extend(raster_image_block(item["image"],int(conf["image_width_dots"])))
-            continue
-        if kind=="rule": value="-"*32
-        elif kind=="blank": value=""
-        elif kind=="heading": value=value.upper()[:42]
-        elif kind=="pair": value=clean_line(item.get("label",""),40)+": "+value
-        result.extend((value+"\n").encode("ascii", errors="replace"))
-    result.extend(("-"*32+"\n"+footer+"\n").encode("ascii",errors="replace"))
+    left, width = receipt_layout.dimensions(conf)
+    height, area, black = 360, 0, 0  # includes title, footer and default line wrapping
+    for entry in payload.get("lines", []):
+        typ = entry["type"]
+        item = receipt_layout.clean_item(entry, typ)
+        raw, rows, image_area, ink = receipt_layout.render_item(item, conf, left, width)
+        result.extend(raw)
+        height += rows
+        area += image_area
+        black += ink
+        if height > receipt_layout.MAX_HEIGHT or area > receipt_layout.MAX_IMAGE_DOTS or black > receipt_layout.MAX_BLACK_DOTS:
+            raise ValueError("Receipt exceeds the paper or graphics limit")
+    result.extend(("-"*32+"\n"+footer+"\n").encode("ascii"))
     return bytes(result)
 
 def custom_receipt_text(payload):
@@ -263,6 +282,8 @@ def custom_receipt_text(payload):
     for item in payload["lines"]:
         k=item["type"]
         if k=="image": lines.append("[IMAGE: PNG, embedded in saved receipt]")
+        elif k in receipt_layout.BARCODES: lines.append(f"[{k.upper()}: {item['text']}]")
+        elif k in receipt_layout.SHAPES: lines.append(f"[{k.upper()}]")
         elif k=="rule": lines.append("-"*32)
         elif k=="blank": lines.append("")
         elif k=="pair": lines.append(item.get("label","")+": "+item.get("text",""))
@@ -273,43 +294,32 @@ def custom_receipt_text(payload):
 def clean_line(value, limit):
     return "".join(c if 32 <= ord(c) < 127 else "?" for c in str(value))[:limit]
 
-def validate_custom(payload, conf):
+def validate_custom(payload, conf, *, decode_images=True):
     title = str(payload.get("title", "")).strip()
     items = payload.get("lines", [])
     if not (1 <= len(title) <= 48 and isinstance(items, list) and 1 <= len(items) <= 25):
         raise ValueError("Custom receipt needs a title and 1-25 lines")
-    allowed_types = {"text", "heading", "pair", "rule", "blank", "image"}
-    clean_items=[]
-    image_count=0
-    total_binary=0
+    clean_items = []
+    image_count = 0
     for entry in items:
-        if not isinstance(entry,dict) or entry.get("type") not in allowed_types:
+        if not isinstance(entry, dict) or not isinstance(entry.get("type"), str) or entry["type"] not in receipt_layout.ITEM_TYPES:
             raise ValueError("Unsupported receipt item")
-        typ=entry["type"]
-        v=str(entry.get("text",""))
-        label=str(entry.get("label",""))
-        if len(v)>160 or len(label)>40 or "\n" in v or "\n" in label or "\r" in v or "\r" in label:
-            raise ValueError("Receipt item too long")
-        if typ in ("text","heading","pair") and not v.strip():
-            raise ValueError("Receipt line cannot be empty")
-        clean={"type":typ,"text":v,"label":label}
-        if typ=="image":
-            image_count+=1
-            if image_count>int(conf["max_images_per_receipt"]):
+        typ = entry["type"]
+        item = receipt_layout.clean_item(entry, typ)
+        if typ == "image":
+            image_count += 1
+            if image_count > int(conf["max_images_per_receipt"]):
                 raise ValueError("Too many images per receipt")
-            png=str(entry.get("image",""))
-            if len(png)>131072:
-                raise ValueError("Image exceeds 96 KiB")
-            total_binary+=len(png)
-            if total_binary>int(conf["max_images_per_receipt"])*131072:
-                raise ValueError("Receipt images too large")
-            # Decode and validate before placing job in queue or history.
-            raster_image_block(png,int(conf["image_width_dots"]))
-            clean["image"]=png
-        clean_items.append(clean)
-    return {"title":title,"subtitle":str(payload.get("subtitle",""))[:64],
-            "footer":str(payload.get("footer",conf["footer"]))[:100],
-            "lines":clean_items}
+            _, width = receipt_layout.dimensions(conf)
+            if not item["full_width"]:
+                width = min(width, conf["image_width_dots"])
+            if entry.get("resize_to_fit") is True:
+                item["image"] = graphics.fit_saved_png(item["image"], width)
+            elif decode_images:
+                graphics.decode_png(item["image"], width)
+        clean_items.append(item)
+    return {"title": title, "subtitle": str(payload.get("subtitle", ""))[:64],
+            "footer": str(payload.get("footer", conf["footer"]))[:100], "lines": clean_items}
 
 def printer_mdns_candidates(output, hostname, interface):
     """Resolve only the named printer on the chosen physical interface."""
@@ -365,7 +375,7 @@ def printer_dhcp_address(lease_files=LEASE_FILES, expected_mac=EPSON_MAC):
     return None
 
 
-def automatic_printer_dhcp_address(port=9100, lease_files=LEASE_FILES):
+def automatic_printer_leases(lease_files=LEASE_FILES):
     """Choose a reachable Epson-like receipt printer on our isolated DHCP LAN.
 
     DHCP does not prove a device is a printer. Limit this to printer-style
@@ -395,8 +405,13 @@ def automatic_printer_dhcp_address(port=9100, lease_files=LEASE_FILES):
             except (ValueError,TypeError):
                 continue
             candidates[str(ip)]=(deadline,mac.lower())
-    # Do not assume an indefinitely leased, disconnected Epson is online.
-    for address, _ in sorted(candidates.items(),key=lambda pair:(pair[1][0],pair[0]),reverse=True):
+    return sorted(candidates, key=lambda address: (candidates[address][0], address), reverse=True)
+
+
+def automatic_printer_dhcp_address(port=9100, lease_files=LEASE_FILES):
+    # Keep the legacy discovery helper for diagnostics and callers outside the
+    # live connection path. Live traffic also verifies the dedicated route.
+    for address in automatic_printer_leases(lease_files):
         try:
             with socket.create_connection((address,int(port)),timeout=0.5):
                 return address
@@ -441,6 +456,75 @@ def printer_destination(conf):
     return selected[0], int(conf["printer_port"])
 
 
+def printer_interface(conf):
+    """Find the configured adapter or the unique wired interface owning 10.88.77.1."""
+    try:
+        data = subprocess.check_output(["ip", "-j", "-4", "address", "show"], text=True, timeout=1,
+                                       stderr=subprocess.DEVNULL)
+        links = json.loads(data)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise printer_status.AdapterUnavailable("Could not read dedicated printer interface") from exc
+    adapters = {}
+    for item in links:
+        name = item.get("ifname", "")
+        network = Path("/sys/class/net") / name
+        if (item.get("link_type") == "ether" and name and (network / "device").exists()
+                and not any((network / leaf).exists() for leaf in ("wireless", "phy80211"))
+                and any(entry.get("local") == "10.88.77.1" and entry.get("prefixlen") == 24
+                        for entry in item.get("addr_info", []))):
+            adapters[name] = item
+    configured = conf.get("printer_interface")
+    if configured in adapters:
+        return configured
+    if len(adapters) == 1 and (not configured or not (Path("/sys/class/net") / configured).exists()):
+        return next(iter(adapters))
+    raise printer_status.AdapterUnavailable("Dedicated printer interface or subnet unavailable")
+
+
+def connect_printer(conf):
+    interface = printer_interface(conf)
+    port = conf["printer_port"]
+    known = printer_dhcp_address() if not conf.get("printer_mac") else None
+    if conf.get("printer_mac"):
+        address, port = printer_destination({**conf, "printer_interface": interface})
+        candidates = [address]
+    elif conf.get("printer_mdns_name"):
+        address, port = printer_destination({**conf, "printer_interface": interface, "printer_mac": EPSON_MAC})
+        candidates = [address]
+    else:
+        candidates = list(dict.fromkeys(([known] if known else []) + automatic_printer_leases()))[:4]
+    for address in candidates:
+        ip = ipaddress.IPv4Address(address)
+        if ip not in PRINTER_NET and not ip.is_link_local:
+            continue
+        try:
+            routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "get", address],
+                                                        text=True, timeout=1))
+            route = routes[0]
+            if route.get("dev") != interface or route.get("gateway"):
+                continue
+            source = route.get("prefsrc", route.get("src"))
+            if (not source or (ip in PRINTER_NET and source != "10.88.77.1")
+                    or (ip.is_link_local and not ipaddress.IPv4Address(source).is_link_local)):
+                continue
+            with_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                with_socket.settimeout(.65)
+                # Bind before connect. A NIC disappearing between route check
+                # and connect must never redirect the raw job onto Wi-Fi.
+                with_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0")
+                with_socket.bind((source, 0))
+                with_socket.connect((address, int(port)))
+            except BaseException:
+                with_socket.close()
+                raise
+            mac = conf.get("printer_mac") or (EPSON_MAC if address == known else None)
+            return with_socket, {"ip": address, "interface": interface, "mac": mac}
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            continue
+    raise printer_status.PrinterError("printer_unreachable")
+
+
 # Persistent fail-closed state: interrupted ESC/POS raster data can make a
 # subsequent receipt print as garbage. A printer power-cycle is required.
 PRINTER_RECOVERY_PATH=Path("/home/jenna/.local/state/fmi-print-station/printer-recovery-required")
@@ -450,66 +534,92 @@ def printer_recovery_required():
 
 def mark_printer_uncertain():
     PRINTER_RECOVERY_PATH.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-    PRINTER_RECOVERY_PATH.write_text("Printer may have an incomplete ESC/POS command. Power-cycle it before clearing this warning.\\n")
+    with PRINTER_RECOVERY_PATH.open("w") as marker:
+        marker.write("Printer may have an incomplete ESC/POS command. Power-cycle it before clearing this warning.\n")
+        marker.flush()
+        os.fsync(marker.fileno())
+    fd = os.open(PRINTER_RECOVERY_PATH.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 def clear_printer_uncertain():
     PRINTER_RECOVERY_PATH.unlink(missing_ok=True)
 
 def send_printer(data, conf):
     if conf["dry_run"]:
-        LOG.info("DRY RUN: %r", data)
-        return
-    if printer_recovery_required():
-        raise RuntimeError("Printer recovery required: power-cycle printer and confirm reset in admin settings")
-    # ESC @ initialize, then feed a configurable length before cutting.
-    raw = bytes([27, 64])
-    if conf.get("logo_enabled") and (ROOT / "header_logo.png").exists():
-        try:
-            raw += raster_logo(ROOT / "header_logo.png", int(conf.get("logo_width", 384)))
-        except Exception:
-            LOG.exception("Could not rasterize header logo")
-    raw += data
-    dots = round(float(conf["feed_mm"]) * 8)  # Epson 203 dpi is approximately 8 dots/mm
-    while dots > 0:
-        step = min(255, dots)
-        raw += bytes([27, 74, step])  # ESC J n: feed n dots
-        dots -= step
-    if conf["cut"]:
-        raw += bytes([29, 86, 1])
-    address, port = printer_destination(conf)
-    with socket.create_connection((address, port), timeout=5) as conn:
-        conn.settimeout(10)
-        # Mark BEFORE streaming so even a service crash/power loss during a
-        # bitmap transfer cannot silently feed the next job to a desynced printer.
-        mark_printer_uncertain()
-        conn.sendall(raw)
-        # sendall confirms bytes reached the TCP stack, not that paper was
-        # printed; printer mechanical/paper errors may still need attention.
-        clear_printer_uncertain()
+        LOG.info("DRY RUN: rendered %d print bytes", len(data))
+        return None
+    with printer.wire:
+        if printer_recovery_required():
+            raise printer_status.PrinterError("recovery_required")
+        raw = b"\x1b@\x1dP" + bytes([graphics.DPI, graphics.DPI])
+        left, width = receipt_layout.dimensions(conf)
+        if (left, width) != (0, graphics.HEAD_WIDTH):
+            raw += receipt_layout.area(left, width)
+        if conf.get("logo_enabled") and (ROOT / "header_logo.png").exists():
+            try:
+                raw += raster_logo(ROOT / "header_logo.png", min(width, conf["logo_width"]),
+                                   conf["graphics_mode"])
+            except (OSError, ValueError):
+                LOG.exception("Could not rasterize header logo")
+        raw += data + graphics.finish(conf)
+        conn, details = connect_printer(conf)
+        confirm = bool(conf["confirm_print"] and details.get("ip")
+                       and details["ip"] == printer.data.get("ip")
+                       and printer_status.is_t88vi(printer.data.get("model")))
+        if confirm:
+            tag = secrets.token_hex(2).encode("ascii")
+            raw += b"\x1d(H\x06\x0000" + tag
+        with conn:
+            conn.settimeout(10)
+            # Persist before the first print byte. No fallback or retry after
+            # a failed or interrupted send; require printer power-cycle.
+            mark_printer_uncertain()
+            conn.sendall(raw)
+            if confirm:
+                printer_status.confirm_process(conn, tag)
+            clear_printer_uncertain()
+            printer.print_submitted(confirm)
+            return confirm
 
-def raster_logo(path, max_width):
-    from PIL import Image, ImageOps
+
+def raster_logo(path, max_width, mode="legacy"):
+    from PIL import Image
     with Image.open(path) as source:
-        source.load()
-        img = source.convert("RGBA")
-    white = Image.new("RGBA", img.size, "white")
-    white.alpha_composite(img)
-    gray = ImageOps.grayscale(white.convert("RGB"))
-    ratio = min(1.0, max_width / gray.width, 240 / gray.height)
-    if ratio < 1:
-        gray = gray.resize((max(1, round(gray.width * ratio)),
-                            max(1, round(gray.height * ratio))), Image.Resampling.LANCZOS)
-    width, height = gray.size
-    row_bytes = (width + 7) // 8
-    data = bytearray(row_bytes * height)
-    pixels = gray.load()
-    for y in range(height):
-        for x in range(width):
-            if pixels[x, y] < 150:
-                data[y * row_bytes + x // 8] |= 0x80 >> (x % 8)
-    return (bytes([27, 97, 1, 29, 118, 48, 0,
-                   row_bytes & 255, row_bytes >> 8,
-                   height & 255, height >> 8]) + guard_raster_pixels(data) + b"\n")
+        if source.width * source.height > 12_000_000:
+            raise ValueError("Logo exceeds pixel limit")
+        gray = graphics.composite_white(source)
+    gray.thumbnail((max_width, 240), Image.Resampling.LANCZOS)
+    bitmap = gray.point(lambda value: 255 if value >= 150 else 0, "1")
+    return graphics.encode(bitmap, mode)
+
+
+def printer_snapshot(conf, refresh=False, full=False):
+    if conf["dry_run"] and not full:
+        return {"connection": "dry_run", "last_print": printer.data.get("last_print"),
+                "last_sent": printer.data.get("last_sent"), "counters": {}}
+    if printer_recovery_required():
+        return {**printer.data, "connection": "recovery_required"}
+    if refresh:
+        target = tuple(conf.get(key) for key in
+                       ("printer_interface", "printer_mac", "printer_host", "printer_mdns_name", "printer_port"))
+        state = printer.refresh(lambda: connect_printer(conf), target, full=full)
+    else:
+        state = printer.data
+    return state
+
+
+def printer_poll(conf):
+    while True:
+        try:
+            if jobs.empty() and not printing_now:
+                printer_snapshot(conf.copy(), refresh=True)
+        except Exception:
+            LOG.exception("Printer status refresh failed")
+        time.sleep(5)
+
 
 ADMIN_COOKIE="fmi_admin_session"
 ADMIN_SESSION_SECONDS=30*24*3600
@@ -561,21 +671,26 @@ def public_config(conf):
             "dry_run", "cut", "feed_mm", "logo_enabled", "logo_width",
             "default_amount", "currency", "challenge_enabled", "pet_draft_reactions",
             "max_jobs_per_hour_per_ip", "global_min_interval_seconds",
-            "max_images_per_receipt", "image_width_dots", "max_image_upload_mib")
+            "max_images_per_receipt", "image_width_dots", "max_image_upload_mib",
+            "cut_mode", "graphics_mode", "print_area_dots", "print_margin_left",
+            "pass_max_prints", "pass_duration_minutes")
     return {key: conf.get(key) for key in keys}
 
-def worker(conf):
+def worker():
     while True:
         entry = jobs.get()
-        job_id, raw = entry
+        job_id, raw, print_conf = entry
         global printing_now
         with lock:
             printing_now = True
         pet_report("printing")
         try:
-            send_printer(raw, conf)
+            status = printer_snapshot(print_conf, refresh=True)
+            if status["connection"] in printer_status.CONDITIONS:
+                raise printer_status.PrinterError(status["connection"])
+            confirmed = send_printer(raw, print_conf)
             pet_report("printed")
-            receipt_store.complete(job_id, True)
+            receipt_store.complete(job_id, True, confirmed=confirmed)
             with lock:
                 statistics["printed"] += 1
         except Exception as exc:
@@ -607,6 +722,11 @@ finally{b.disabled=false;}}</script></html>"""
 class Handler(BaseHTTPRequestHandler):
     conf = DEFAULT
     admin_listener = False
+    config_path = CONFIG_FILE
+    def setup(self):
+        self.request.settimeout(10)
+        super().setup()
+
     def admin_transport(self):
         return (self.admin_listener and self.client_address[0] in ("127.0.0.1", "::1")
                 and self.headers.get("X-Forwarded-Proto","").lower() == "https")
@@ -615,6 +735,11 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(403, {"error": "Administrator functions require HTTPS; use the secured admin URL"})
         return False
     def reply(self, code, body, mime="application/json", cookie=None):
+        if mime == "application/json" and code >= 400:
+            labels = {400: "invalid_request", 401: "authentication_failed", 403: "authentication_failed",
+                      404: "not_found", 409: "conflict", 413: "payload_too_large", 415: "unsupported_type",
+                      429: "rate_limited", 500: "server_error", 503: "service_unavailable"}
+            body = {"code": labels.get(code, "request_failed"), **body}
         payload = json.dumps(body).encode() if mime == "application/json" else body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", mime + ("; charset=utf-8" if mime.startswith("text/") else ""))
@@ -640,11 +765,22 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
     def do_GET(self):
+        try:
+            self.get()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+        except Exception:
+            LOG.exception("GET failed")
+            self.reply(500, {"error": "Print Pet encountered a problem. Try again."})
+
+    def get(self):
         if not self.permitted(): return
         path = urlsplit(self.path).path
         if path in ("/", "/fines", "/custom", "/history", "/settings"):
             pet_report("web")
             self.reply(200, (ROOT / "index.html").read_text(encoding="utf-8"), "text/html")
+        elif path == "/creative.js":
+            self.reply(200, (ROOT / "creative.js").read_text(encoding="utf-8"), "application/javascript")
         elif path == "/api/logo":
             logo = ROOT / "header_logo.png"
             if not logo.exists():
@@ -677,55 +813,74 @@ class Handler(BaseHTTPRequestHandler):
             if not admin_allowed(self):
                 return self.reply(403, {"error": "Admin token required"})
             self.reply(200, public_config(self.conf))
+        elif path in ("/api/passes", "/api/diagnostics"):
+            if not self.require_secure_admin(): return
+            if not admin_allowed(self):
+                return self.reply(403, {"error": "Admin token required"})
+            if path == "/api/passes":
+                return self.reply(200, {"passes": receipt_store.passes()})
+            self.reply(200, self.diagnostics())
         elif path == "/api/bypass":
             if not self.require_secure_admin(): return
             if not admin_allowed(self):
                 return self.reply(403, {"error":"Admin token required"})
-            if not self.conf.get("challenge_enabled"):
-                return self.reply(409, {"error":"Print challenge is disabled"})
-            try:
-                secret=challenge.get_key()
-                token=challenge.pass_token(secret)
-                import qrcode
-                import io as _io
-                from urllib.parse import quote
-                guest_url=self.conf.get("nfc_url","")
-                if not guest_url:
-                    raw=subprocess.check_output(["ip","-j","-4","addr","show","dev","wlan0"],text=True,timeout=2)
-                    links=json.loads(raw)
-                    guest_ip=next((x["local"] for item in links for x in item.get("addr_info",[]) if x.get("family")=="inet"),None)
-                    if not guest_ip: raise RuntimeError("No guest Wi-Fi IPv4 address")
-                    guest_url="http://{}:{}/".format(guest_ip,int(self.conf["port"]))
-                if urlsplit(guest_url).scheme != "http":
-                    raise ValueError("Owner pass QR must point to the HTTP guest page")
-                qr_url=guest_url.rstrip("/")+"/#pass="+quote(token)
-                image=qrcode.make(qr_url)
-                buf=_io.BytesIO()
-                image.save(buf,format="PNG")
-                qr=base64.b64encode(buf.getvalue()).decode("ascii")
-            except Exception:
-                LOG.exception("Cannot generate owner print pass")
-                return self.reply(503, {"error":"Print pass unavailable"})
-            self.reply(200, {"token":token,"qr_png_base64":qr,
-                             "valid_for_at_most_seconds":challenge.PASS_PERIOD*2})
+            self.reply(405, {"error": "Use the Admin Settings button to issue a pass"})
         elif path == "/api/status":
             with lock:
-                snapshot = dict(statistics)
-            try:
-                lease_ip = printer_destination(self.conf)[0]
-            except (OSError,RuntimeError,ValueError):
-                lease_ip = None
+                stats = dict(statistics)
+            state = printer_snapshot(self.conf)
+            connection = state["connection"]
+            if printing_now and connection not in printer_status.CONDITIONS:
+                connection = "busy"
             self.reply(200, {"station": self.conf["station_name"], "queue": jobs.qsize(),
-                             "printer_dhcp_ip": lease_ip,
-                             "dry_run": self.conf["dry_run"], "stats": snapshot,
+                             "printer_dhcp_ip": state.get("ip"),
+                             "printer_state": connection,
+                             "paper_near_end": state.get("paper_near_end"),
+                             "recovered_at": state.get("recovered_at"),
+                             "dry_run": self.conf["dry_run"], "stats": stats,
                              "printing": printing_now,
                              "printer_recovery_required": printer_recovery_required(),
-                             "nfc_url": self.conf["nfc_url"] or self.conf["public_base_url"],
-                             "challenge_enabled": bool(self.conf.get("challenge_enabled")), "image_settings": {k:self.conf[k] for k in ("max_images_per_receipt","image_width_dots","max_image_upload_mib")}})
+                             "nfc_url": guest_access.guest_url(self.conf) if self.conf.get("nfc_url") else self.conf["public_base_url"],
+                             "challenge_enabled": self.conf["challenge_enabled"],
+                             "image_settings": {k: self.conf[k] for k in IMAGE_SETTINGS}})
         else: self.reply(404, {"error": "Not found"})
+    def diagnostics(self, refresh=False):
+        if refresh and (printing_now or not jobs.empty()):
+            return {**printer_snapshot(self.conf), "connection": "busy",
+                    "graphics_mode": self.conf["graphics_mode"]}
+        state = (printer.data if self.conf["dry_run"] and printer.checked and not refresh else
+                 printer_snapshot(self.conf, refresh=refresh, full=refresh))
+        return {**state, "graphics_mode": self.conf["graphics_mode"],
+                "interface": state.get("interface") or self.conf["printer_interface"] or None,
+                "mac": state.get("mac") or self.conf["printer_mac"] or None,
+                "recovery_required": printer_recovery_required()}
+
+    def issue_pass(self):
+        import qrcode
+        url = guest_access.guest_url(self.conf)
+        if not url:
+            return self.reply(503, {"error": "Configure the guest URL or connect Wi-Fi before issuing a pass"})
+        token = print_pass.generate()
+        qr_url = guest_access.authorize_url(url, "pass", token)
+        buf = io.BytesIO()
+        qrcode.make(qr_url).save(buf, format="PNG")
+        record = receipt_store.issue_pass(token, self.conf["pass_max_prints"], self.conf["pass_duration_minutes"] * 60)
+        return self.reply(201, {**record, "token": token, "url": qr_url,
+                                "qr_png_base64": base64.b64encode(buf.getvalue()).decode("ascii")})
+
     def do_POST(self):
+        try:
+            self.post()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+        except Exception:
+            LOG.exception("POST failed")
+            self.reply(500, {"error": "Print Pet encountered a problem. Try again."})
+
+    def post(self):
         if not self.permitted(): return
-        if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered"):
+        if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered",
+                                           "/api/bypass", "/api/passes/revoke", "/api/diagnostics", "/api/barcode/preview"):
             return self.reply(404, {"error": "Not found"})
         # Same-origin check prevents common cross-site drive-by printing.
         origin = self.headers.get("Origin")
@@ -767,8 +922,8 @@ class Handler(BaseHTTPRequestHandler):
                 now=time.monotonic()
                 with IMAGE_PREPARE_LOCK:
                     recent=[t for t in IMAGE_PREPARE_HISTORY.get(ip,[]) if now-t<60]
-                    if len(recent)>=8:
-                        return self.reply(429,{"error":"Image conversions limited to 8 per minute"})
+                    if len(recent)>=30:
+                        return self.reply(429,{"error":"Image conversions limited to 30 per minute"})
                     IMAGE_PREPARE_HISTORY[ip]=recent+[now]
                     if len(IMAGE_PREPARE_HISTORY)>1000:
                         stale=[k for k,v in IMAGE_PREPARE_HISTORY.items()
@@ -781,13 +936,22 @@ class Handler(BaseHTTPRequestHandler):
                         brightness=int(self.headers.get("X-FMI-Image-Brightness","25"))
                     except ValueError:
                         return self.reply(400,{"error":"Invalid brightness setting"})
-                    image=prepare_receipt_image(self.rfile.read(size),brightness=brightness,
-                                                 width=int(self.conf["image_width_dots"]))
+                    header = self.headers.get("X-FMI-Image-Options", "{}")
+                    if len(header) > 2048:
+                        return self.reply(400, {"code": "invalid_image", "error": "Too many image adjustments"})
+                    options = json.loads(header)
+                    if not isinstance(options, dict):
+                        return self.reply(400, {"code": "invalid_image", "error": "Invalid image adjustments"})
+                    _, width = receipt_layout.dimensions(self.conf)
+                    if options.get("fit") != "maximum":
+                        width = min(width, self.conf["image_width_dots"])
+                    image = prepare_receipt_image(self.rfile.read(size), brightness=brightness, width=width,
+                                                  options=options, mode=self.conf["graphics_mode"])
                 finally:
                     IMAGE_PREPARE_SLOTS.release()
                 return self.reply(200,image)
             except ValueError as exc:
-                return self.reply(400,{"error":str(exc)})
+                return self.reply(400,{"code":"invalid_image","error":str(exc)})
             except Exception:
                 LOG.exception("Image conversion failed")
                 return self.reply(500,{"error":"Image converter unavailable"})
@@ -797,7 +961,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(413, {"error": "Invalid request size"})
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
                 return self.reply(415, {"error": "JSON required"})
-            payload = json.loads(self.rfile.read(size))
+            try:
+                payload = json.loads(self.rfile.read(size))
+            except (ValueError, UnicodeError):
+                return self.reply(400, {"code": "invalid_json", "error": "Request body is not valid JSON"})
             if not isinstance(payload, dict):
                 return self.reply(400, {"error": "JSON object required"})
             path = urlsplit(self.path).path
@@ -812,79 +979,78 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/admin/logout":
                 if not self.require_secure_admin(): return
                 return self.reply(200,{"message":"Signed out"},cookie=f"{ADMIN_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict")
-            if path in ("/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/printer/recovered"):
+            if path == "/api/barcode/preview":
+                if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
+                    return self.reply(429, {"error": "Preview converter is busy. Try again."})
+                try:
+                    typ = payload.get("type")
+                    if not isinstance(typ, str) or typ not in receipt_layout.BARCODES:
+                        raise ValueError("Unsupported barcode")
+                    item = receipt_layout.clean_item(payload, typ)
+                    _, width = receipt_layout.dimensions(self.conf)
+                    return self.reply(200, receipt_layout.barcode(item, width, preview=True))
+                except ImportError:
+                    return self.reply(503, {"error": "Barcode preview dependency unavailable"})
+                except ValueError as exc:
+                    return self.reply(400, {"code": "invalid_barcode", "error": str(exc)})
+                finally:
+                    IMAGE_PREPARE_SLOTS.release()
+            if path in ("/api/settings", "/api/logo", "/api/logo/remove", "/api/probe",
+                        "/api/printer/recovered", "/api/diagnostics", "/api/bypass", "/api/passes/revoke"):
                 if not self.require_secure_admin(): return
                 if not admin_allowed(self):
                     return self.reply(403, {"error": "Admin token required"})
+                if path == "/api/bypass":
+                    return self.issue_pass()
+                if path == "/api/passes/revoke":
+                    ident = payload.get("id")
+                    if type(ident) is not int or not 0 < ident < 2**63:
+                        return self.reply(400, {"error": "Invalid pass ID"})
+                    if not receipt_store.revoke_pass(ident):
+                        return self.reply(404, {"error": "Pass not found"})
+                    return self.reply(200, {"message": "Pass revoked"})
                 if path == "/api/printer/recovered":
-                    if printing_now or not jobs.empty():
-                        return self.reply(409,{"error":"Wait for the printer queue to settle"})
-                    clear_printer_uncertain()
-                    return self.reply(200,{"message":"Printer recovery acknowledged; printing re-enabled"})
-                if path == "/api/probe":
-                    with socket.create_connection(printer_destination(self.conf), timeout=3):
-                        pass
-                    return self.reply(200, {"message": "Printer connected"})
+                    with lock:
+                        if printing_now or not jobs.empty() or not printer.wire.acquire(blocking=False):
+                            return self.reply(409, {"code": "printer_busy", "error": "Wait for the printer queue to settle"})
+                        clear_printer_uncertain()
+                        printer.checked = 0
+                        printer.data = {**printer.data, "connection": "unknown"}
+                    return self.reply(200, {"message": "Printer recovery acknowledged; printing re-enabled"})
+                if path in ("/api/probe", "/api/diagnostics"):
+                    data = self.diagnostics(refresh=True)
+                    if path == "/api/probe" and data["connection"] in printer_status.CONDITIONS:
+                        raise printer_status.PrinterError(data["connection"])
+                    return self.reply(200, {"message": "Printer status: " + data["connection"].replace("_", " "), **data})
                 if path == "/api/settings":
-                    allowed_keys = set(public_config(self.conf))
-                    changed = {k: v for k, v in payload.items() if k in allowed_keys}
-                    if not 0 <= float(changed.get("feed_mm", self.conf["feed_mm"])) <= 200:
-                        return self.reply(400, {"error": "Feed must be 0-200 mm"})
-                    if int(changed.get("logo_width", self.conf["logo_width"])) not in (256,384,512,576):
-                        return self.reply(400, {"error": "Unsupported logo width"})
-                    changed["printer_port"] = int(changed.get("printer_port", self.conf["printer_port"]))
-                    if not 1 <= changed["printer_port"] <= 65535:
-                        return self.reply(400, {"error": "Invalid port"})
-                    for limit_key, minimum, maximum in (("max_jobs_per_hour_per_ip", 1, 100),
-                                                        ("global_min_interval_seconds", 0, 3600)):
-                        if limit_key in changed:
-                            value = changed[limit_key]
-                            if type(value) is not int and not (isinstance(value, str) and value.isdecimal()):
-                                return self.reply(400, {"error": "Invalid " + limit_key})
-                            value = int(value)
-                            if not minimum <= value <= maximum:
-                                return self.reply(400, {"error": limit_key + " must be " + str(minimum) + ".." + str(maximum)})
-                            changed[limit_key] = value
-                    for image_key, minimum, maximum in (("max_images_per_receipt", 1, 25),
-                                                      ("image_width_dots", 128, 576),
-                                                      ("max_image_upload_mib", 1, 12)):
-                        if image_key in changed:
-                            value=changed[image_key]
-                            if type(value) is not int and not (isinstance(value,str) and value.isdecimal()):
-                                return self.reply(400,{"error":"Invalid "+image_key})
-                            value=int(value)
-                            if not minimum<=value<=maximum or (image_key=="image_width_dots" and value%8):
-                                return self.reply(400,{"error":"Out of range: "+image_key})
-                            changed[image_key]=value
-                    for name_key in ("station_name", "subtitle", "footer"):
-                        if name_key in changed:
-                            changed[name_key] = str(changed[name_key])[:160]
-                    if "printer_mac" in changed:
-                        mac = str(changed["printer_mac"]).strip().lower()
-                        if mac and not __import__("re").fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",mac):
-                            return self.reply(400, {"error":"Invalid printer MAC address"})
-                        changed["printer_mac"] = mac
-                    for discovery_key in ("printer_mdns_name", "printer_interface"):
-                        if discovery_key in changed:
-                            value = str(changed[discovery_key]).strip()
-                            if len(value) > 128 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_" for c in value):
-                                return self.reply(400, {"error": "Invalid discovery name or interface"})
-                            changed[discovery_key] = value
-                    if changed.get("printer_mdns_name", self.conf.get("printer_mdns_name")) and not changed.get("printer_interface", self.conf.get("printer_interface")):
-                        return self.reply(400, {"error": "Printer interface required for mDNS discovery"})
-                    for toggle in ("challenge_enabled","pet_draft_reactions"):
-                        if toggle in changed and type(changed[toggle]) is not bool:
-                            return self.reply(400,{"error":"Invalid boolean setting"})
-                    if changed.get("challenge_enabled") is True:
-                        challenge.get_key(create=True)
-                        challenge.init_print_code()
-                    self.conf.update(changed)
-                    target = ROOT / "config.json"
-                    saved = json.loads(target.read_text()) if target.exists() else {}
-                    saved.update(changed)
-                    temp = target.with_suffix(".json.tmp")
-                    temp.write_text(json.dumps(saved, indent=2) + "\n")
-                    temp.replace(target)
+                    with config_lock:
+                        changed = {k: v for k, v in payload.items() if k in public_config(self.conf)}
+                        for key in ("station_name", "subtitle", "footer"):
+                            if key in changed:
+                                changed[key] = str(changed[key])[:160]
+                        merged = {**self.conf, **changed}
+                        try:
+                            validate_settings(merged)
+                        except (ValueError, TypeError, OverflowError) as exc:
+                            return self.reply(400, {"error": str(exc)})
+                        if changed.get("challenge_enabled") is True:
+                            challenge.get_key(create=True)
+                            challenge.init_print_code()
+                        target = self.config_path
+                        saved = json.loads(target.read_text()) if target.exists() else {}
+                        saved.update({key: merged[key] for key in changed})
+                        from tempfile import NamedTemporaryFile
+                        with NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as temp:
+                            temp_path = Path(temp.name)
+                            try:
+                                json.dump(saved, temp, indent=2)
+                                temp.write("\n")
+                                temp.flush()
+                                os.fsync(temp.fileno())
+                                temp_path.replace(target)
+                            finally:
+                                temp_path.unlink(missing_ok=True)
+                        self.conf.update(merged)
                     return self.reply(200, public_config(self.conf))
                 logo = ROOT / "header_logo.png"
                 if path == "/api/logo/remove":
@@ -894,14 +1060,25 @@ class Handler(BaseHTTPRequestHandler):
                 if len(data) > 1500000:
                     return self.reply(413, {"error": "Image too large (1.5 MB max)"})
                 from PIL import Image
-                with Image.open(io.BytesIO(data)) as original:
-                    original.verify()
-                with Image.open(io.BytesIO(data)) as original:
-                    if original.width * original.height > 12000000:
-                        return self.reply(413, {"error": "Too many pixels"})
-                    img = original.convert("RGBA")
+                if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
+                    return self.reply(429, {"error": "Image converter busy. Try again shortly."})
+                try:
+                    with Image.open(io.BytesIO(data)) as original:
+                        if original.width * original.height > 12_000_000:
+                            return self.reply(413, {"code": "invalid_image", "error": "Header image exceeds 12 megapixels"})
+                        img = original.convert("RGBA")
                     img.thumbnail((1200, 700))
-                    img.save(logo, "PNG", optimize=True)
+                    temp = logo.with_suffix(".tmp")
+                    with config_lock:
+                        try:
+                            img.save(temp, "PNG", optimize=True)
+                            temp.replace(logo)
+                        finally:
+                            temp.unlink(missing_ok=True)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    return self.reply(400, {"code": "invalid_image", "error": "Could not decode the header image"})
+                finally:
+                    IMAGE_PREPARE_SLOTS.release()
                 return self.reply(200, {"message": "Header image saved"})
             # Internal NFC mailbox bridge: only localhost callers presenting
             # the exact provisioned secret bypass the visitor challenge.
@@ -915,25 +1092,33 @@ class Handler(BaseHTTPRequestHandler):
                                hmac.compare_digest(provided,read_key(HOST_KEY).hex()))
                 except (OSError,ValueError):
                     pass
-            if self.conf.get("challenge_enabled") and not nfc_owner:
+            pass_value = payload.get("print_pass", "")
+            entered = payload.get("challenge_code", "")
+            if not nfc_owner and pass_value != "":
+                print_pass.digest(pass_value)  # reject malformed or obsolete legacy passes
+            if not nfc_owner and not pass_value and self.conf["challenge_enabled"]:
                 try:
-                    secret=challenge.get_key()
+                    valid = challenge.check_display_code(challenge.get_key(), entered)
                 except (OSError, ValueError):
-                    LOG.exception("Challenge key unavailable; deny guest printing")
-                    return self.reply(503, {"error":"Print challenge unavailable"})
-                entered=payload.get("challenge_code","")
-                owner=payload.get("print_pass","")
-                # Rechecked under the queue lock before accepting the job, so
-                # simultaneous requests cannot spend the same guest code twice.
-                if not (challenge.check_display_code(secret,entered) or challenge.check_pass(secret,owner)):
-                    return self.reply(403, {"error":"Enter the current six-digit code shown on Print Pet"})
-            if printer_recovery_required():
-                return self.reply(503,{"error":"Printer requires recovery. Power-cycle the printer and acknowledge reset in Admin Settings."})
+                    return self.reply(503, {"code": "challenge_unavailable", "error": "Guest code service unavailable"})
+                if not valid:
+                    return self.reply(403, {"code": "guest_code_invalid", "error": "Enter the current six-digit code shown on Print Pet"})
+            state = printer_snapshot(self.conf, refresh=True)
+            if state["connection"] in printer_status.CONDITIONS:
+                raise printer_status.PrinterError(state["connection"])
+            conf = self.conf.copy()
             kind = "custom" if path == "/api/custom" else "fine"
             if kind == "custom":
-                try: receipt = validate_custom(payload, self.conf)
-                except ValueError as exc: return self.reply(400, {"error": str(exc)})
-                raw = make_custom_receipt(receipt, self.conf)
+                if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
+                    return self.reply(429, {"error": "Receipt renderer busy. Try again shortly."})
+                try:
+                    receipt = validate_custom(payload, conf, decode_images=False)
+                    raw = make_custom_receipt(receipt, conf)
+                except ValueError as exc:
+                    code = "invalid_image" if "PNG" in str(exc) or "Image" in str(exc) else "invalid_receipt"
+                    return self.reply(400, {"code": code, "error": str(exc)})
+                finally:
+                    IMAGE_PREPARE_SLOTS.release()
             else:
                 name = str(payload.get("name", "")).strip()
                 message = str(payload.get("message", "")).strip()
@@ -962,41 +1147,46 @@ class Handler(BaseHTTPRequestHandler):
                            "amount": amount, "currency": currency}
                 # Final ticket number is assigned after inserting the audit row.
                 raw = b""
-            receipt["rendered_text"] = raw.decode("ascii",errors="replace") if kind=="fine" else custom_receipt_text(receipt)
-            receipt["print_options"] = {"feed_mm": self.conf["feed_mm"], "cut": self.conf["cut"],
-                                        "dry_run": self.conf["dry_run"],
-                                        "logo_enabled": self.conf.get("logo_enabled",False)}
+            receipt["rendered_text"] = custom_receipt_text(receipt) if kind == "custom" else ""
+            receipt["print_options"] = {k: conf[k] for k in
+                ("feed_mm", "cut", "dry_run", "logo_enabled", "graphics_mode", "cut_mode", "print_area_dots", "print_margin_left")}
             global last_job_at
-            now = time.monotonic()
             ip = "nfc-owner" if nfc_owner else request_identity(self)
-            with lock:
-                if self.conf.get("challenge_enabled") and not nfc_owner:
-                    if not (challenge.check_display_code(secret,entered) or challenge.check_pass(secret,owner)):
-                        return self.reply(403, {"error":"Web code expired; read the updated code on Print Pet"})
-                if not nfc_owner:
-                    history[ip] = [t for t in history.get(ip, []) if now - t < 3600]
-                    if len(history[ip]) >= self.conf["max_jobs_per_hour_per_ip"]:
-                        return self.reply(429, {"error": "Hourly limit reached"})
-                    if now - last_job_at < self.conf["global_min_interval_seconds"]:
-                        return self.reply(429, {"error": "Printer cooldown; try again shortly"})
-                if jobs.full():
-                    return self.reply(503, {"error": "Printer queue full"})
-                job_id = receipt_store.record(kind, receipt, source_ip=ip,
-                                              user_agent=self.headers.get("User-Agent", ""))
+
+            def finalize(job_id, receipt):
+                nonlocal raw
                 if kind == "fine":
                     issued_at = dt.datetime.now().astimezone().isoformat(timespec="seconds")
-                    raw = make_ticket(name, message, self.conf, details,
-                                      ticket_id=job_id, issued_at=issued_at)
-                    receipt["ticket_number"] = f"{job_id:05d}"
-                    receipt["issued_at"] = issued_at
-                    receipt["rendered_text"] = raw.decode("ascii")
-                    receipt_store.update_payload(job_id, receipt)
-                jobs.put_nowait((job_id, raw))
-                if self.conf.get("challenge_enabled") and not nfc_owner:
-                    # Owner passes also cause the guest display code to rotate.
+                    raw = make_ticket(name, message, conf, details, ticket_id=job_id, issued_at=issued_at)
+                    receipt.update(ticket_number=f"{job_id:05d}", issued_at=issued_at,
+                                   rendered_text=raw.decode("ascii"))
+                if guest_code:
                     challenge.rotate_display_code(secret)
+
+            with lock:
+                now = time.monotonic()
+                guest_code = self.conf["challenge_enabled"] and not nfc_owner and not pass_value
+                if guest_code:
+                    secret = challenge.get_key()
+                    if not challenge.check_display_code(secret, entered):
+                        return self.reply(403, {"code": "guest_code_invalid",
+                                                "error": "Read the updated code on Print Pet"})
                 if not nfc_owner:
-                    history[ip].append(now)
+                    recent = [t for t in history.get(ip, []) if now - t < 3600]
+                    if len(recent) >= conf["max_jobs_per_hour_per_ip"]:
+                        return self.reply(429, {"error": "Hourly limit reached"})
+                    if now - last_job_at < conf["global_min_interval_seconds"]:
+                        return self.reply(429, {"error": "Printer cooldown. Try again shortly."})
+                if printer_recovery_required():
+                    raise printer_status.PrinterError("recovery_required")
+                if jobs.qsize() >= conf["max_queue"] or jobs.full():
+                    return self.reply(503, {"code": "queue_full", "error": "Printer queue full. Try again shortly."})
+                job_id = receipt_store.record(kind, receipt, source_ip=ip, user_agent=self.headers.get("User-Agent", ""),
+                                              token=pass_value if pass_value and not nfc_owner else None,
+                                              finalize=finalize if kind == "fine" or guest_code else None)
+                jobs.put_nowait((job_id, raw, conf))
+                if not nfc_owner:
+                    history[ip] = recent + [now]
                     last_job_at = now
                 statistics["queued"] += 1
             if not nfc_owner:
@@ -1005,10 +1195,15 @@ class Handler(BaseHTTPRequestHandler):
                 except queue.Full:
                     pass  # Printing must not be delayed by DNS.
             pet_report("nfc_print" if nfc_owner else "web_print")
-            return self.reply(202, {"message": "Receipt queued!", "id": job_id, "queue": jobs.qsize()})
-        except Exception as exc:
-            LOG.warning("Request rejected: %s", exc)
-            return self.reply(400, {"error": "Invalid JSON data"})
+            return self.reply(202, {"message": "Receipt queued!", "id": job_id, "queue": jobs.qsize(),
+                                    "guest_code_used": guest_code})
+        except print_pass.InvalidPass as exc:
+            return self.reply(403, {"code": exc.code, "error": str(exc)})
+        except printer_status.PrinterError as exc:
+            return self.reply(503, {"code": exc.code, "error": str(exc)})
+        except (ValueError, TypeError, OverflowError) as exc:
+            LOG.info("Invalid request (%s)", type(exc).__name__)
+            return self.reply(400, {"error": "Check the request fields and try again."})
 
 def main():
     import argparse
@@ -1020,10 +1215,14 @@ def main():
     if conf.get("challenge_enabled"):
         challenge.get_key(create=True)
         challenge.init_print_code()
-    with receipt_store.connection() as db: pass
+    receipt_store.abandon_interrupted_jobs()
+    printer.data["last_print"] = receipt_store.last_print(confirmed=True)
+    printer.data["last_sent"] = receipt_store.last_print()
+    Handler.config_path = Path(args.config)
     jobs.maxsize = conf["max_queue"]
     Handler.conf = conf
-    threading.Thread(target=worker, args=(conf,), daemon=True).start()
+    threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=printer_poll, args=(conf,), daemon=True).start()
     for _ in range(2):
         threading.Thread(target=reverse_dns_worker, daemon=True).start()
     # Two independent listening sockets: the publicly reachable HTTP port NEVER

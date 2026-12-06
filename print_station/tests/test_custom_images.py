@@ -22,7 +22,7 @@ class TestCustomReceiptImages(unittest.TestCase):
               {"type":"image","image":png_data()},
               {"type":"text","text":"AFTER"}]
         },app.DEFAULT)
-        out=app.make_custom_receipt(receipt,app.DEFAULT)
+        out=app.make_custom_receipt(receipt,dict(app.DEFAULT,graphics_mode="legacy"))
         pos_a=out.find(b"BEFORE")
         pos_img=out.find(bytes([29,118,48,0]))
         pos_b=out.find(b"AFTER")
@@ -51,7 +51,7 @@ class TestCustomReceiptImages(unittest.TestCase):
     def test_reject_bad_or_oversize_png(self):
         with self.assertRaises(ValueError):
             app.validate_custom({"title":"T","lines":[{"type":"image","image":"AAAA"}]},app.DEFAULT)
-        im=Image.new("RGB",(385,8),"white")
+        im=Image.new("RGB",(513,8),"white")
         f=io.BytesIO(); im.save(f,format="PNG")
         encoded=base64.b64encode(f.getvalue()).decode("ascii")
         with self.assertRaises(ValueError):

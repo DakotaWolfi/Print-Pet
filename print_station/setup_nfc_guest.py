@@ -8,21 +8,18 @@ import argparse
 import json
 import os
 from pathlib import Path
-import subprocess
 
 from nfc_tag import sync
+from guest_access import guest_url
 
 ROOT = Path(__file__).resolve().parent
 
 def wifi_guest_url(conf):
-    if conf.get("nfc_url"):
-        return str(conf["nfc_url"])
-    output=subprocess.check_output(["ip","-j","-4","address","show","dev","wlan0"],text=True,timeout=3)
-    for iface in json.loads(output):
-        for addr in iface.get("addr_info",[]):
-            if addr.get("family")=="inet" and addr.get("local"):
-                return "http://{}:{}/".format(addr["local"],int(conf.get("port",8767)))
-    raise RuntimeError("wlan0 has no IPv4; set nfc_url explicitly in config.json")
+    url = guest_url(conf)
+    if not url:
+        raise RuntimeError("wlan0 has no IPv4; set nfc_url explicitly in config.json")
+    return url
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

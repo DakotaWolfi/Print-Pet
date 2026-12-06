@@ -1,50 +1,42 @@
-# FMI Print Station (experimental)
+# FMI Print Pet
 
-A standalone, cross-device Python receipt printer kiosk inside the PT35 repository.
-Runs on PT35, Raspberry Pi 4B, Raspberry Pi 1 with supported Python, or a development PC.
-**Does not change existing PT35 services or install automatically.**
+A standalone thermal receipt kiosk for the Orange Pi Zero 3W. The Epson TM-T88VI connects over a dedicated wired network. Visitors open the guest interface over event Wi-Fi, from the e-paper QR or by tapping the ST25DV16K tag.
+
+See the [Creative Receipts guide](CREATIVE_RECEIPTS.md) for the receipt designer, temporary passes, diagnostics, deployment and rollback.
 
 ## Quick start
 
-Requires Python 3.9+; uses only the standard library.
+Use Python 3.9+ with Pillow and qrcode. ZXing-C++ adds barcode previews on Python 3.12+. For a new local dry-run setup, run:
 
-\`\`\`bash
+```bash
 cd print_station
-cp config.example.json config.json
+python3 -m pip install Pillow qrcode smbus2 -r requirements-preview.txt
+cp -n config.example.json config.json
 python3 app.py
-\`\`\`
+```
 
-Browse http://127.0.0.1:8767. Default **dry_run=true**: no paper consumed.
-To print, set \`printer_host\` to the Ethernet Epson's reachable IP, set \`dry_run=false\`, and restart.
-The printer is accessed using ESC/POS over TCP/9100. Paper feeds 50 mm before optional partial cut by default (`feed_mm`: 50).
+Open <http://127.0.0.1:8767>. New configurations start in dry run. For the installed Zero 3W, follow the [deployment guide](CREATIVE_RECEIPTS.md#deploy-to-the-existing-zero-3w).
 
 ## Modes / hosting
 
-- \`access_mode=local\` (default): accepts clients from \`local_networks\`. Set \`listen=0.0.0.0\` to serve your LAN (configure the firewall).
-- \`access_mode=public\`: requires \`public_base_url=https://...\`, still requires independently configured **TLS reverse proxy/tunnel**. **It does not publish your server automatically**.
-- \`access_mode=both\`: both local access and a public reverse-proxied entry point.
-- Use \`nfc_url\` as the URL you intend to program into a passive NFC tag or update on ST25DV16K over I²C. NFC writes/e-paper hardware integration are future work.
-- Suggested public website setup: a landing page at \`https://famosindustries.ch/print\` which links or redirects to an HTTPS print-station service. The public website by itself cannot reach a Pi behind NAT; you must provide a reverse proxy/tunnel or backend relay.
-- When behind a reverse proxy the app sees the proxy's IP and its per-IP quota is **not a reliable per-visitor limit**. Enforce visitor limits and HTTPS at the trusted proxy too. Do not blindly trust visitor-controlled \`X-Forwarded-For\`.
+- `access_mode=local` (default): accepts clients from `local_networks`. Set `listen=0.0.0.0` to serve your LAN (configure the firewall).
+- `access_mode=public`: requires `public_base_url=https://...`, still requires independently configured **TLS reverse proxy/tunnel**. **It does not publish your server automatically**.
+- `access_mode=both`: both local access and a public reverse-proxied entry point.
+- Use `nfc_url` to override the guest destination on the e-paper display and ST25DV16K tag.
+- Suggested public website setup: a landing page at `https://famosindustries.ch/print` which links or redirects to an HTTPS print-station service. The public website by itself cannot reach a Pi behind NAT; you must provide a reverse proxy/tunnel or backend relay.
+- When behind a reverse proxy the app sees the proxy's IP and its per-IP quota is **not a reliable per-visitor limit**. Enforce visitor limits and HTTPS at the trusted proxy too. Do not blindly trust visitor-controlled `X-Forwarded-For`.
 
 ## Safety and limitations
 
-This is a **prototype, not ready to publish openly on the internet**. Rate limiting is in-memory, restarts clear it; browsers can share IPs, and botnets can evade per-IP limits. The default print API supports only short ASCII messages, serializes jobs, and does not accept raw ESC/POS or images. Keep the printer's TCP/9100 port on an isolated Pi↔printer wired subnet. No IP forwarding required. Consider operator approval, daily page limits, authenticated access, captcha, persistent quota, and a proper job log before public use. User inputs do not receive direct printer commands. No special privileges required. Do not expose administration endpoints or configuration files. Use a separate identity for local admin tools.
-
-The Raspberry Pi's Wi-Fi interface serves visitors; the Pi Ethernet talks to the Epson on a private subnet, e.g. Pi eth0 192.168.50.1/24, Epson 192.168.50.2/24. The wifi network must permit access to the Pi, or visitors need to use the public HTTPS route.
-
-### Configurable external hardware (planned, not implemented)
-Display selection (2.9" SPI e-paper on Pi 4B; SSD1306 I²C OLED on Pi 1).
-NFC selection (static NTAG URL; ST25DV16K dynamic I²C tag).
-Power: use separately rated 5.1 V supply or verify buck/24 V printer PSU margin under load.
+Run Print Pet on an event or trusted local network. Keep TCP/9100 on a dedicated cable and the Caddy administration upstream on loopback. Guest HTTP submits validated receipt elements and receives status feedback. Access to configuration, diagnostic details, pass issuance and print history requires administrator authentication through the HTTPS listener. Visitor quotas are in memory and reset on service restart. Pass usage persists in SQLite.
 
 ## Testing
 
-\`\`\`bash
+```bash
 python3 -m unittest discover -s tests
-\`\`\`
+```
 
-Do not put secrets in config.json or commit it. The global PT35 .gitignore might not ignore this file, so keep credentials in environment files stored outside Git.
+Keep credentials in the private configuration or a service environment file. Both belong outside Git.
 
 
 ## v0.3 — AWOO Fine Office-inspired interface
@@ -57,7 +49,7 @@ To unlock settings and image uploads from the browser, configure a long random
 page's Admin token field. Do not publish the token or expose this prototype on
 an untrusted network. Printer settings update immediately and persist on disk.
 The ticket print endpoint remains subject to the existing cooldown and limits.
-The displayed preview is approximate, and the ticket history remains future work.
+The displayed preview uses approximate metrics. Print history keeps the submitted fields and print outcome.
 
 
 ## Multi-page web interface and compact receipt history
@@ -66,7 +58,7 @@ The web interface now provides Overview, AWOO Fines, Custom Receipt, Print Histo
 Custom receipts support up to 25 structured blocks: text, heading, label/value, divider and blank line.
 The live preview approximates the printer output. No raw ESC/POS commands are accepted from the web browser.
 
-Every submitted receipt is stored in local \`print_history.sqlite3\`, using SQLite with zlib-compressed JSON containing its form fields, exact queued ASCII text, and selected print settings. SQLite records the time and final \`queued\` / \`printed\` / \`failed\` outcome. This database stays on the machine and is ignored by Git. It survives process restarts but is **not** mirrored to GitHub. Include it in your local backups. The history page requires the administrator token and can load saved fields into the editors. Reprinting creates a new record.
+Every submitted receipt is stored in local `print_history.sqlite3`, using SQLite with zlib-compressed JSON containing its form fields, exact queued ASCII text, and selected print settings. SQLite records the time and final `queued` / `printed` / `failed` outcome. This database stays on the machine and is ignored by Git. It survives process restarts but is **not** mirrored to GitHub. Include it in your local backups. The history page requires the administrator token and can load saved fields into the editors. Reprinting creates a new record.
 
 History is *not* an image archive: existing uploaded logo images are not versioned or retained per job, and ESC/POS printer output (font metrics, cutting, and physical printing) cannot be guaranteed to reconstruct byte-for-byte from these records. The text of the receipt is retained.
 
@@ -162,32 +154,13 @@ continue enforcing job limits. An attacker on the guest network may still
 tamper with HTTP print submissions or imitate IPs in some environments.
 No administrator access should be attempted using HTTP.
 
-## Custom receipt pictures and reusable templates
+## Custom receipts and reusable templates
 
-The Custom Receipt editor supports PNG/JPEG/WebP uploads as inline **image** items.
-The browser flattens transparency to white, converts to 1-bit-looking black and
-white, and scales to a maximum **384 × 240 dots**, with **up to 2 images per
-receipt**. It sends PNG-encoded data, not raw printer commands. The backend
-validates file format, dimensions, image count and encoded size, rasterizes to
-ESC/POS GS v 0 bitmaps, and prints elements in editor order. Pillow is
-required on the Orange Pi (`sudo apt install python3-pil`).
+Add an image block and choose a photo to open the editor. Apply the thermal preview to put the edited image on the receipt. Open **Edit image** to return to the original upload during the current browser session. The server accepts PNG, JPEG, WebP, BMP, GIF and TIFF and uses the first page or frame of animated and multi-page files.
 
-The audit record stores each receipt's structured fields and embedded
-compressed PNG data for later editor reconstruction, not a full-page bitmap.
-For receipts containing images, `rendered_text` is a text-only summary
-with markers for bitmap blocks. In private History, **Edit / Reprint** loads
-images and fields into the custom editor. Note that image processing limits
-are deliberately conservative to reduce memory and paper abuse.
+The **My local templates** section stores templates in the current browser. Export JSON to move them between devices or between HTTP and HTTPS. Templates and the private SQLite history keep the processed PNG and formatting. **Edit / Reprint** opens a historical receipt in the editor using its saved artwork. Treat template exports with the same care as the text or images they contain.
 
-The Custom Receipt page has a **My local templates** section: Save, Load,
-Delete, Export JSON and Import JSON. Storage is in browser `localStorage`;
-it requires no login, admin token, or history access. It is per-browser
-and per-origin (HTTP and HTTPS have independent storage). Use JSON export
-to move a saved template to a different browser or hostname. Clearing browser
-site data deletes local templates; exports can act as backups. Templates
-may contain images and private text; exported files and browser profiles
-should be handled accordingly. No template is saved to the server just
-by pressing Save; **printing still records an audit entry**.
+See [receipt and image controls](CREATIVE_RECEIPTS.md#custom-receipts) for sizing, printing modes, formatting and limits.
 
 ## Device metadata caveat
 
@@ -222,7 +195,7 @@ can resolve that name for each job and for the admin printer probe.
 Example local `config.json` values (keep `printer_port: 9100`):
 
     "printer_mdns_name": "Printer-79EB5F.local",
-    "printer_interface": "enx9cebe8ec46e1"
+    "printer_interface": "enx00e04c1f0e50"
 
 With these fields set, the old `printer_host` field is *not* used for printing.
 The discovery implementation uses `avahi-browse -rtpk _printer._tcp`, checks
@@ -245,20 +218,17 @@ The AWOO Fine page uses the longer receipt format: AWOO FINE title, a five-digit
 
 A separate **Custom Fine** page keeps the detailed numbered fine receipt layout while allowing a visitor to customize the ticket heading, status, offence, offender, issuer, notes, amount, currency and location. It submits to the existing protected/rate-limited `/api/print` endpoint as a normal `fine` audit entry with `custom_fine=true`. The SQLite job ID supplies its ticket number; the parody legal disclaimer remains fixed. The in-browser preview approximates the printout before the number/time are assigned. Private History → Edit / Reprint opens custom fine entries in the Custom Fine editor, not the normal AWOO form. The custom free-form receipt designer remains separate.
 
-## Isolated printer DHCP (optional)
+## Isolated printer DHCP
 
-An **opt-in** script `setup_printer_dhcp.sh` configures the Orange Pi as a
-DHCP server **only** on USB Ethernet interface `enx9cebe8ec46e1`, not a
-router. It adds Pi address `10.88.77.1/24` and offers Epson DHCP leases in
-`10.88.77.20-10.88.77.40` using dnsmasq, with no gateway or DNS option,
-no IP forwarding, bridging or NAT. It leaves `wlan0` unchanged. Running
-without `--apply` is a dry-run description; activation requires root and
-`--apply`. The printer must be in DHCP/Auto IP mode and restarted to request
-a lease. On this printer, dynamic Epson discovery on Ethernet prefers any
-new `10.88.77.x` address over stale `169.254.x.x` link-local addresses.
-Check `ip -br addr`, `sudo journalctl -u dnsmasq -n 60` and
-`avahi-browse -rtp _printer._tcp` after enabling. This script is written
-for **this** Pi's interface name; review before use on a different host.
+Preview the adapters and explicitly apply the dedicated configuration when replacing an adapter:
+
+```bash
+bash setup_printer_dhcp.sh --dry-run
+sudo bash setup_printer_dhcp.sh --interface enx00e04c1f0e50 --dry-run
+sudo bash setup_printer_dhcp.sh --interface enx00e04c1f0e50 --apply
+```
+
+Use the adapter name listed on your Zero 3W. The script displays its MAC, backs up affected NetworkManager and dnsmasq configuration, and reserves `10.88.77.30` for Epson MAC `f8:25:51:79:eb:5f`. The Pi uses `10.88.77.1/24` on the dedicated interface. Wi-Fi and routing settings stay under the existing system configuration. See [adapter migration and rollback](CREATIVE_RECEIPTS.md#replace-the-dedicated-ethernet-adapter).
 
 ## e-paper QR and ST25DV16K tap-to-open (opt-in tag writing)
 
@@ -317,23 +287,9 @@ PY
 sudo systemctl restart fmi-print-station fmi-print-display
 ```
 
-On first startup the service creates a random, owner-only key in
-`/home/jenna/.local/state/fmi-print-station/challenge.key` (mode 0600).
-Do not copy it into Git. The six-digit code changes every 10 minutes, and
-the prior code is accepted for e-paper refresh lag. The server validates
-the code on **all** guest printing endpoints (`/api/print`, `/api/custom`).
-If key access fails, guest printing fails closed. Turning the challenge
-off requires an explicit private config change and service restart.
+On first startup the service creates an owner-only key at `/home/jenna/.local/state/fmi-print-station/challenge.key`. Each accepted job using the physical-presence code spends it. The next display refresh updates the six-digit code and its QR together. Guests can also enter the digits manually. NFC opens the ordinary guest URL. PT35 owner jobs use mailbox authentication.
 
-For a short-lived owner pass, open the admin HTTPS Settings page, enter the
-admin token and press **Get temporary print pass**. The resulting 10-character
-pass and QR can be shared with a trusted visitor. Scanning the QR opens the\nguest page with the pass prefilled via a URL fragment (not an admin URL).\nIt is a **printing-only**
-bypass, NOT an admin token, and works for at most 10 minutes. It does not
-bypass rate or queue limits. The pass is issued only via an authenticated
-HTTPS admin endpoint; unauthenticated guests cannot request it.
-
-This challenge mitigates casual remote abuse; it is not strong user
-authentication. A visitor can photograph or share a visible code.
+For a temporary pass, open **Settings → Temporary print passes** over HTTPS and select **Issue pass**. The default is three accepted jobs in ten minutes. Share the displayed token or QR with the visitor. The overview shows usage, expiry and revocation. Older 10-character passes expired at migration.
 
 ## I2C/NFC bus discovery
 
@@ -370,21 +326,20 @@ read-only preview rejects the CC layout or bus communication is unstable.
 
 The app now prefers the **current dnsmasq lease** assigned to the expected
 Epson MAC `f8:25:51:79:eb:5f` on `10.88.77.0/24`, instead of trusting a
-stale `printer_host` value. The guest Overview shows
-`Epson DHCP: <IP>` when the lease file can be read. The lease normally lives
+stale `printer_host` value. The authenticated Printer Diagnostics panel shows the connected printer address. The lease normally lives
 at `/var/lib/misc/dnsmasq.leases`. Run:
 
 ```bash
 sudo journalctl -u dnsmasq -n 40 --no-pager
 sudo cat /var/lib/misc/dnsmasq.leases
 ls -l /var/lib/misc/dnsmasq.leases
-ip -4 addr show dev enx9cebe8ec46e1
+ip -br -4 address
 nc -vz 10.88.77.30 9100
 ```
 
 If the lease is at a different path or unreadable by the Print Station
 service user, app detection falls back to mDNS when configured.
-`setup_printer_dhcp.sh --apply` reserves `10.88.77.30` for that MAC,
+`setup_printer_dhcp.sh --interface enx00e04c1f0e50 --apply` reserves `10.88.77.30` for that MAC,
 but **the Epson must renew DHCP** (usually via printer restart) to move from
 an earlier lease such as `10.88.77.39`.
 

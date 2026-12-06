@@ -23,7 +23,7 @@ class TestPrintStation(unittest.TestCase):
             socket_connection.__enter__.return_value=socket_connection
             socket_connection.__exit__.return_value=False
             socket_connection.sendall.side_effect=OSError("Printer disconnected during bitmap")
-            with patch.object(app,"PRINTER_RECOVERY_PATH",marker), patch.object(app,"printer_destination",return_value=("10.88.77.30",9100)), patch.object(app.socket,"create_connection",return_value=socket_connection):
+            with patch.object(app,"PRINTER_RECOVERY_PATH",marker), patch.object(app,"connect_printer",return_value=(socket_connection, {})):
                 with self.assertRaises(OSError):
                     app.send_printer(b"receipt",conf)
                 self.assertTrue(marker.exists())

@@ -1,0 +1,126 @@
+"""Bounded ESC/POS raster graphics for web, NFC and local artwork."""
+import base64
+import io
+import re
+import struct
+
+from PIL import Image, ImageOps
+
+HEAD_WIDTH = 512
+DPI = 180
+MAX_HEIGHT = 1024
+MAX_PNG = 96 * 1024
+ALIGNMENTS = {"left": 0, "center": 1, "right": 2}
+REALTIME_PREFIX = re.compile(rb"\x10(?=[\x04\x05\x14]|$)")
+PRINT_BUFFER = b"\x1d(L\x02\x0002"
+
+
+def guard_raster_pixels(data):
+    """Remove dangerous real-time prefixes while leaving framing and size intact."""
+    return REALTIME_PREFIX.sub(b"\x00", data)
+
+
+def frame(width, rows, mode):
+    stride = (width + 7) // 8
+    if mode == "legacy":
+        return b"\x1dv0\0" + struct.pack("<HH", stride, rows)
+    length = 10 + stride * rows
+    prefix = (b"\x1d(L" + struct.pack("<H", length) if length <= 65535
+              else b"\x1d8L" + struct.pack("<I", length))
+    return prefix + b"0p0\x01\x011" + struct.pack("<HH", width, rows)
+
+
+def bands(image, mode):
+    """Yield complete, length-delimited strips. A full 512×1024 strip uses GS 8 L."""
+    width, height = image.size
+    if not 1 <= width <= HEAD_WIDTH or not 1 <= height <= MAX_HEIGHT:
+        raise ValueError("Graphics exceed printable dimensions")
+    if mode not in ("modern", "legacy"):
+        raise ValueError("Unknown graphics mode")
+    stride = (width + 7) // 8
+    # Pillow stores white as 1 and pads incomplete rows with 0. Invert the
+    # pixels before packing so the unused bits remain zero (white on paper).
+    dots = ImageOps.invert(image.convert("L")).convert("1", dither=Image.Dither.NONE).tobytes()
+    start = 0
+    while start < height:
+        rows = height - start
+        header = frame(width, rows, mode)
+        while REALTIME_PREFIX.search(header):
+            rows -= 1
+            header = frame(width, rows, mode)
+        yield header, guard_raster_pixels(dots[start * stride:(start + rows) * stride]), rows
+        start += rows
+
+
+def encode(image, mode="modern", alignment="center"):
+    result = bytearray(b"\x1ba" + bytes([ALIGNMENTS[alignment]]))
+    for header, payload, _ in bands(image, mode):
+        result.extend(header)
+        result.extend(payload)
+        if mode == "modern":
+            result.extend(PRINT_BUFFER)
+    if mode == "legacy":
+        result.extend(b"\n")
+    result.extend(b"\x1ba\0")
+    return bytes(result)
+
+
+def thermal_preview(image, mode):
+    """Show the same pixels sent to Epson, including real-time filtering."""
+    dots = b"".join(payload for _, payload, _ in bands(image, mode))
+    return ImageOps.invert(Image.frombytes("1", image.size, dots).convert("L")).convert("1")
+
+
+def composite_white(image):
+    rgba = image.convert("RGBA")
+    white = Image.new("RGBA", rgba.size, "white")
+    white.alpha_composite(rgba)
+    return ImageOps.grayscale(white.convert("RGB"))
+
+
+def decode_png(encoded, max_width):
+    if not isinstance(encoded, str) or len(encoded) > MAX_PNG * 4 // 3:
+        raise ValueError("Image exceeds 96 KiB")
+    try:
+        binary = base64.b64decode(encoded, validate=True)
+        with Image.open(io.BytesIO(binary)) as image:
+            if image.format != "PNG" or not 1 <= image.width <= max_width or not 1 <= image.height <= MAX_HEIGHT:
+                raise ValueError("Image is outside the printable dimensions")
+            if image.mode == "1":
+                return image.copy()
+            return composite_white(image).point(lambda value: 255 if value >= 150 else 0, "1")
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"Invalid receipt PNG (maximum {max_width} × {MAX_HEIGHT} dots)") from exc
+
+
+
+def fit_saved_png(encoded, max_width):
+    """Fit a bounded PNG from before a printable-width change."""
+    image = decode_png(encoded, 576)  # previous releases accepted up to 576
+    if image.width <= max_width:
+        return encoded
+    height = max(1, round(image.height * max_width / image.width))
+    image = image.convert("L").resize((max_width, height), Image.Resampling.LANCZOS)
+    image = image.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+def feed(dots):
+    result = bytearray()
+    while dots:
+        step = min(255, dots)
+        result.extend(b"\x1bJ" + bytes([step]))
+        dots -= step
+    return bytes(result)
+
+
+def finish(conf):
+    mode = conf.get("cut_mode") or ("partial" if conf["cut"] else "none")
+    dots = round(float(conf["feed_mm"]) * DPI / 25.4)
+    if mode == "feed_partial":
+        extra = min(255, dots)
+        return feed(dots - extra) + b"\x1dVB" + bytes([extra])
+    if mode == "paper_saving":
+        return b"\x1dVB\0"
+    return feed(dots) + (b"\x1dV\x01" if mode == "partial" else b"")

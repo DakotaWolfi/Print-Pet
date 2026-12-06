@@ -1,22 +1,89 @@
 #!/usr/bin/env bash
-# Opt-in DHCP for isolated direct Epson Ethernet. Does not route to Wi-Fi.
+# Request a dedicated wired interface explicitly before applying changes.
 set -euo pipefail
-IFACE=enx9cebe8ec46e1
-if [[ "${1:-}" != "--apply" ]]; then
-  echo "Preview: configure NetworkManager static 10.88.77.1/24, dnsmasq DHCP ONLY on $IFACE."
-  echo "Pool: 10.88.77.20-40; Epson reserved 10.88.77.30. No Wi-Fi, DNS or NAT."
-  echo "Run: sudo bash setup_printer_dhcp.sh --apply"
-  exit 0
+
+iface=
+apply=false
+while (($#)); do
+  case "$1" in
+    --interface) iface="${2:?Supply an Ethernet interface after --interface}"; shift 2 ;;
+    --apply) apply=true; shift ;;
+    --dry-run) apply=false; shift ;;
+    --help) echo "Usage: $0 [--interface NAME] [--dry-run | --apply]"; exit ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+# The optional sysfs override allows dry-run checks with synthetic adapters.
+net_dir=/sys/class/net
+if ! $apply; then
+  net_dir="${FMI_PRINTER_SYSFS:-$net_dir}"
 fi
-[[ "$EUID" -eq 0 ]] || { echo "Use sudo"; exit 1; }
-[[ -d "/sys/class/net/$IFACE" ]] || { echo "Missing interface $IFACE"; exit 1; }
-command -v ip >/dev/null || { echo "Install iproute2"; exit 1; }
-DEBIAN_FRONTEND=noninteractive apt-get install -y dnsmasq
-systemctl stop dnsmasq.service || true
-mkdir -p /etc/dnsmasq.d /usr/local/sbin
-cat >/etc/dnsmasq.d/fmi-printer-lan.conf <<EOF
+adapters=()
+for link in "$net_dir"/*; do
+  [[ -f "$link/type" && $(<"$link/type") == 1 && -e "$link/device" ]] || continue
+  [[ ! -e "$link/wireless" && ! -e "$link/phy80211" ]] || continue
+  adapters+=("${link##*/}")
+done
+if (("${#adapters[@]}" == 0)); then
+  echo "No physical Ethernet adapters found" >&2
+  exit 1
+fi
+if [[ -z "$iface" ]]; then
+  printf 'Wired Ethernet adapters:\n'
+  for adapter in "${adapters[@]}"; do
+    printf '  %s  %s\n' "$adapter" "$(<"$net_dir/$adapter/address")"
+  done
+  if $apply; then
+    echo "--apply requires --interface NAME" >&2
+    exit 2
+  fi
+  if (("${#adapters[@]}" != 1)); then
+    echo "Choose the dedicated device with --interface NAME"
+    exit 0
+  fi
+  iface="${adapters[0]}"
+fi
+found=false
+for adapter in "${adapters[@]}"; do
+  if [[ "$adapter" == "$iface" ]]; then found=true; fi
+done
+if ! $found; then echo "Unavailable wired Ethernet interface: $iface" >&2; exit 2; fi
+mac=$(<"$net_dir/$iface/address")
+printf 'Dedicated printer adapter: %s (%s)\n' "$iface" "$mac"
+printf 'Static 10.88.77.1/24; Epson f8:25:51:79:eb:5f reserved at 10.88.77.30.\n'
+printf 'DHCP on this interface only. No DNS, default gateway, forwarding or NAT changes.\n'
+if ! $apply; then exit 0; fi
+[[ "$EUID" -eq 0 ]] || { echo "Use sudo" >&2; exit 1; }
+for utility in ip nmcli dnsmasq systemctl; do
+  command -v "$utility" >/dev/null || { echo "Install $utility first" >&2; exit 1; }
+done
+if [[ "$(nmcli -g GENERAL.TYPE device show "$iface")" != ethernet ]]; then
+  echo "NetworkManager does not recognize $iface as Ethernet" >&2
+  exit 1
+fi
+if ip -j -4 route show default | python3 -c 'import json,sys; sys.exit(not any(x.get("dev")==sys.argv[1] for x in json.load(sys.stdin)))' "$iface"; then
+  echo "Selected adapter currently carries a default route. Choose a dedicated adapter." >&2
+  exit 1
+fi
+
+umask 077
+backup=$(mktemp -d /var/backups/fmi-printer-lan.XXXXXXXX)
+for path in /etc/NetworkManager/system-connections /etc/dnsmasq.d/fmi-printer-lan.conf \
+            /etc/systemd/system/dnsmasq.service.d/fmi-printer-lan.conf; do
+  if [[ -e "$path" ]]; then cp -a --parents "$path" "$backup"; fi
+done
+nmcli -g GENERAL.CONNECTION device show "$iface" > "$backup/previous-connection"
+printf '%s\n' "$iface" > "$backup/interface"
+printf 'Previous configuration saved in %s\n' "$backup"
+trap 'echo "Network setup failed. Restore the previous configuration from $backup as described in the deployment guide." >&2' ERR
+mkdir -p /etc/dnsmasq.d
+target=/etc/dnsmasq.d/fmi-printer-lan.conf
+temp=$(mktemp /etc/dnsmasq.d/.fmi-printer-lan.XXXXXXXX)
+trap 'rm -f "$temp"' EXIT
+cat >"$temp" <<EOF
 port=0
-interface=$IFACE
+interface=$iface
 bind-dynamic
 dhcp-range=10.88.77.20,10.88.77.40,255.255.255.0,12h
 dhcp-host=f8:25:51:79:eb:5f,10.88.77.30,infinite
@@ -25,41 +92,25 @@ dhcp-option=option:router
 dhcp-option=option:dns-server
 log-dhcp
 EOF
-# NetworkManager owns this USB NIC. A one-shot 'ip address add' loses races
-# against NM reactivation, cable reconnects, and USB device re-enumeration.
-if ! command -v nmcli >/dev/null; then
-  echo "NetworkManager/nmcli required for persistent printer Ethernet configuration" >&2
-  exit 1
+dnsmasq --test --conf-file="$temp"
+profile="FMI Printer LAN $iface"
+if ! nmcli -g connection.id connection show "$profile" >/dev/null 2>&1; then
+  nmcli connection add type ethernet ifname "$iface" con-name "$profile" connection.autoconnect no
+  printf '%s\n' "$profile" > "$backup/created-profile"
 fi
-CONN="$(nmcli -g GENERAL.CONNECTION device show "$IFACE" | head -n 1)"
-if [[ -z "$CONN" || "$CONN" == "--" ]]; then
-  echo "No active NetworkManager connection on $IFACE; configure it first" >&2
-  exit 1
-fi
-echo "Configuring NetworkManager connection: $CONN"
-nmcli connection modify "$CONN" \
-  connection.interface-name "$IFACE" \
-  connection.autoconnect yes \
-  ipv4.method manual \
-  ipv4.addresses 10.88.77.1/24 \
-  ipv4.gateway "" \
-  ipv4.dns "" \
-  ipv4.never-default yes \
-  ipv4.link-local disabled \
-  ipv6.method disabled
-# Remove obsolete one-shot assignment and dependency override from older installs.
+nmcli connection modify "$profile" \
+  connection.interface-name "$iface" 802-3-ethernet.mac-address "$mac" \
+  connection.autoconnect yes connection.autoconnect-priority 100 \
+  ipv4.method manual ipv4.addresses 10.88.77.1/24 ipv4.gateway "" ipv4.dns "" \
+  ipv4.never-default yes ipv4.link-local disabled ipv6.method disabled
+nmcli connection up "$profile" ifname "$iface"
+ip -o -4 addr show dev "$iface" | grep -q '10\.88\.77\.1/24'
+chmod 644 "$temp"
+mv -f "$temp" "$target"
+dnsmasq --test
 systemctl disable --now fmi-printer-lan.service 2>/dev/null || true
 rm -f /etc/systemd/system/dnsmasq.service.d/fmi-printer-lan.conf
-# Restart of the wired NM connection does not touch Wi-Fi.
-nmcli connection up "$CONN" ifname "$IFACE"
-ip -4 addr show dev "$IFACE" | grep -q 'inet 10.88.77.1/24' || {
-  echo "Static printer subnet is not active on $IFACE" >&2
-  exit 1
-}
-systemctl daemon-reload
-dnsmasq --test
 systemctl daemon-reload
 systemctl enable dnsmasq.service
 systemctl restart dnsmasq.service
-echo "Done. Epson MAC f8:25:51:79:eb:5f reserved 10.88.77.30. Restart printer for DHCP."
-echo "Check: sudo journalctl -u dnsmasq -n 60 --no-pager"
+printf 'Check the Epson lease after reconnecting the printer. Use %s in Admin Settings if needed.\n' "$iface"

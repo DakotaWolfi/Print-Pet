@@ -20,16 +20,36 @@ button.secondary{background:#344457;color:var(--ink)}button:disabled{opacity:.5;
 .rule{border-top:1px dashed #555;margin:9px 0}.big{font-size:22px;font-weight:800}.left{text-align:left}
 .line-editor{border:1px solid var(--line);border-radius:9px;padding:12px;margin-bottom:10px;display:grid;gap:8px}
 .line-editor .two{grid-template-columns:125px 1fr}.line-editor .controls{margin:0}
-.panel[hidden]{display:none}.error{color:#ffb4b4}.ok{color:#a6edba}#flash{min-height:22px;margin:8px 0 14px}
+[hidden]{display:none!important}.error{color:#ffb4b4}.ok{color:#a6edba}#flash{min-height:22px;margin:8px 0 14px}
 .history-item{border-bottom:1px solid var(--line);padding:13px 0;display:flex;justify-content:space-between;align-items:center;gap:12px}
 .history-item button{flex-shrink:0}.pill{font-size:12px;border:1px solid var(--line);border-radius:18px;padding:5px 9px}
 img#logo{max-width:250px;max-height:130px;background:white}
+.field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:0 12px}
+.field-grid input[type=checkbox]{display:block;width:20px;height:20px}
+.line-editor summary{cursor:pointer;color:var(--blue);padding:5px 0}
+.item-preview{max-width:100%;max-height:130px;background:white;margin-top:8px}
+#custom-paper{background:white;color:#111;margin:14px auto;max-width:512px;box-shadow:0 7px 30px #0005}
+#custom-preview{container-type:inline-size;white-space:pre-wrap;overflow-wrap:anywhere;
+ padding:10px 0;font:12px/1.4 monospace}
+#custom-preview>div{font-size:calc(20 * var(--dot));line-height:calc(30 * var(--dot))}
+#custom-preview img,#image-preview-paper img{display:block;max-width:100%;image-rendering:pixelated}
+.pair-columns{display:flex;justify-content:space-between;gap:1ch}
+.character-rotated{display:inline-block;transform:rotate(90deg);margin-inline:.23em}
+.inverse{background:#000;color:white}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;
+ width:min(900px,96vw);max-height:94dvh;overflow:auto;padding:16px}
+dialog::backdrop{background:#050a12ce}
+#image-preview-paper{background:white;min-height:24px;max-width:512px;margin:auto}
+#image-editor .editor-actions{position:sticky;bottom:0;background:var(--card);padding:8px 0;margin-bottom:0}
+#image-options input[type=range]{padding:0;margin:4px 0;min-height:24px}
+#printer-details dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
+dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);padding:10px 0}
 @media(max-width:760px){main{padding:12px}.grid,.two,.line-editor .two{grid-template-columns:1fr}h1{font-size:21px}}
 </style></head><body><main>
 <header><span style="font-size:39px" aria-hidden="true">🐺</span><div><h1>FMI Print Station</h1><p>Department of Unlicensed Howling</p></div><span class="pill" id="mode">Checking…</span></header>
 <nav aria-label="Print station pages">
 <a href="#home" data-page="home">Overview</a><a href="#fines" data-page="fines">AWOO Fines</a><a href="#custom-fine" data-page="custom-fine">Custom Fine</a><a href="#custom" data-page="custom">Custom Receipt</a><a href="#history" data-page="history" data-admin-nav>Print History</a><a href="#settings" data-page="settings" data-admin-nav>Settings</a>
-</nav><div id="flash" role="status"></div><div class="card" id="challenge-panel" hidden><h3>Physical Print Challenge</h3><p>Look at the Print Pet e-paper display and enter its six-digit code. This helps prevent remote printing abuse.</p><label>Code on printer display<input id="challenge-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="000000"></label><label>Or owner-issued print pass<input id="print-pass" maxlength="10" autocomplete="off" placeholder="Optional temporary pass"></label></div>
+</nav><div id="flash" role="status"></div><div class="card" id="challenge-panel" hidden><h3>Guest print authorization</h3><p id="challenge-instructions">Scan the Print Pet display or enter its six-digit code.</p><label id="code-label">Code on printer display<input id="challenge-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="000000"></label><label>Temporary print pass<input id="print-pass" maxlength="32" spellcheck="false" autocomplete="off" placeholder="Optional temporary pass"></label></div>
 <section class="panel" id="page-home">
 <div class="card"><h2>Welcome to the AWOO Fine Office</h2><p>Issue silly fines, build custom thermal receipts, and review print history. The direct Ethernet printer is not accessible to browsers.</p><div class="controls"><button id="goto-fines">Issue AWOO fine</button><button class="secondary" id="goto-custom-fine">Custom fine</button><button class="secondary" id="goto-custom">Create custom receipt</button></div></div>
 <div class="card"><h2>Station activity</h2><p id="health">Checking station…</p><p class="small">Requests are rate-limited. Queued does not mean printed. Print history is visible only to administrators.</p></div>
@@ -55,13 +75,13 @@ img#logo{max-width:250px;max-height:130px;background:white}
 </form></div><div class="card"><h2>Custom fine preview</h2><div class="receipt" id="custom-fine-preview"></div><p class="small">Ticket number and issue time are added when printing.</p></div>
 </div></section>
 <section class="panel" id="page-custom" hidden><div class="grid"><div class="card"><h2>Build a custom receipt</h2>
-<p>Compose up to 25 elements, including two custom images. Upload large photos (up to 12 MiB / 32 MP). The Print Pet uses Pillow to scale and dither them to printable monochrome PNGs. Only the compact result enters the receipt. Templates can be saved privately in this browser.</p>
+<p>Build a receipt with up to 25 elements. Add text, photos, frames and scannable codes. Save a template to reuse it on this device.</p>
 <form id="custom"><label>Title<input name="title" maxlength="48" value="FMI CUSTOM RECEIPT" required></label><label>Subtitle<input name="subtitle" maxlength="64" value="Officially unofficial"></label>
 <div class="card" style="padding:12px"><h3>My local templates</h3><p class="small">Stored only in this browser; not shared with other visitors or loaded from print history.</p><label>Saved templates<select id="template-list"><option value="">Choose a template</option></select></label><div class="controls"><button type="button" id="save-template">Save current</button><button type="button" class="secondary" id="load-template">Load</button><button type="button" class="secondary" id="delete-template">Delete</button><button type="button" class="secondary" id="export-template">Export JSON</button><label style="display:inline-flex;align-items:center;gap:5px;margin:0">Import JSON <input type="file" id="import-template" accept="application/json,.json" style="max-width:200px"></label></div></div><h3>Receipt content</h3><div id="lines"></div>
 <div class="controls"><button type="button" class="secondary" id="add-line">+ Add receipt element</button></div>
 <label>Footer<input name="footer" maxlength="100" value="AWOO responsibly!"></label>
 <div class="controls"><button type="submit">Print custom receipt</button><button type="button" class="secondary" id="reset-custom">Reset</button></div></form></div>
-<div class="card"><h2>Custom receipt preview</h2><div class="receipt" id="custom-preview"></div><p class="small">Approximate text preview; the Epson's font and print width determine exact wrapping.</p></div></div></section>
+<div class="card"><h2>Custom receipt preview</h2><p id="preview-width" class="small"></p><div id="custom-paper"><div id="custom-preview"></div></div><p class="small">The Epson uses its own text font and barcode encoder. The preview shows the layout and thermal image.</p></div></div></section>
 <section class="panel" id="page-history" hidden><div class="card"><h2>Private print history</h2><p>Only an administrator can view saved receipt content. The archive is stored locally on the Print Station.</p>
 <div id="history-lock"><label>Administrator token<input id="history-token" type="password" autocomplete="off" placeholder="Enter admin token to unlock history"></label><div class="controls"><button id="history-unlock">Unlock history</button></div></div>
 <div id="history-private" hidden><div class="controls"><button id="load-history" class="secondary">Refresh history</button><button id="history-lock-button" class="secondary">Lock history</button></div><div id="history-list"></div><div id="history-detail" class="card" hidden><h3>Saved print</h3><p id="history-meta" class="small"></p><pre id="history-text" class="receipt"></pre></div></div>
@@ -70,34 +90,122 @@ img#logo{max-width:250px;max-height:130px;background:white}
 <label>Administrator token<input id="token" type="password" autocomplete="off" placeholder="From private config.json"></label>
 <p id="printer-recovery-warning" class="error" hidden>Printer print stream may be corrupted. Power-cycle the Epson before clearing the recovery lock.</p><div class="controls"><button id="printer-recovered" class="secondary" type="button" hidden>I power-cycled the printer — resume printing</button></div><div class="controls"><button id="load-settings">Unlock / remember this browser</button><button id="admin-logout" class="secondary" type="button">Forget this browser</button><button id="probe" class="secondary">Test printer connection</button></div>
 <form id="settings-form" hidden><div class="two"><label>Printer IP<input name="printer_host"></label><label>Printer port<input name="printer_port" type="number"></label></div>
-<label>Printer MAC (optional)<input name="printer_mac" placeholder="Leave blank for automatic printer selection" pattern="([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}"></label><p class="small">Leave blank to print to a reachable Epson-like device on the dedicated printer network. To pin one printer, enter its MAC address. Detection uses printer hostnames and TCP port 9100; unsupported models may need a manual MAC.</p><div class="two"><label>Printer mDNS name (optional)<input name="printer_mdns_name" placeholder="Printer-79EB5F.local"></label><label>Dedicated Ethernet interface<input name="printer_interface" placeholder="enx9cebe8ec46e1"></label></div><p class="small">When both discovery fields are set, the printer is found by hostname on Ethernet; its numerical IP can change.</p><label>Header<input name="station_name"></label><label>Subtitle<input name="subtitle"></label><label>Footer<textarea name="footer"></textarea></label>
-<div class="two"><label>Feed before cut (mm)<input name="feed_mm" type="number" min="0" max="200"></label><label>Logo width (dots)<select name="logo_width"><option>256</option><option>384</option><option>512</option><option>576</option></select></label></div>
-<h3>Receipt pictures</h3><div class="two"><label>Maximum pictures per receipt<input name="max_images_per_receipt" type="number" min="1" max="25" step="1" required></label><label>Maximum picture width (dots)<input name="image_width_dots" type="number" min="128" max="576" step="8" required></label></div><label>Maximum source image upload (MiB)<input name="max_image_upload_mib" type="number" min="1" max="12" step="1" required></label><p class="small">Photos fit proportionally within your chosen width and a 1024-dot safety height. 384 dots is about 48 mm at 203 dpi; 576 dots is about 72 mm. Choose a width your paper supports.</p><h3>Visitor print limits</h3><div class="two"><label>Prints per IP per rolling hour<input name="max_jobs_per_hour_per_ip" type="number" min="1" max="100" step="1" required></label><label>Minimum seconds between visitor prints (global)<input name="global_min_interval_seconds" type="number" min="0" max="3600" step="1" required></label></div><p class="small">Default: 6 prints per IP per rolling 60 minutes and a 10-second global cooldown. The cooldown applies across visitors; authenticated NFC owner prints are exempt. Queue capacity stays limited.</p><label class="check"><input name="logo_enabled" type="checkbox">Print logo</label><label class="check"><input name="cut" type="checkbox">Cut paper</label><label class="check"><input name="dry_run" type="checkbox">Dry run</label><label class="check"><input name="challenge_enabled" type="checkbox">Require six-digit web print code (shown on e-paper)</label>
+<label>Printer MAC (optional)<input name="printer_mac" placeholder="Leave blank for automatic printer selection" pattern="([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}"></label><p class="small">Leave blank to print to a reachable Epson-like device on the dedicated printer network. To pin one printer, enter its MAC address. Detection uses printer hostnames and TCP port 9100; unsupported models may need a manual MAC.</p><div class="two"><label>Printer mDNS name (optional)<input name="printer_mdns_name" placeholder="Printer-79EB5F.local"></label><label>Dedicated Ethernet interface<input name="printer_interface" placeholder="Auto-detect dedicated Ethernet"></label></div><p class="small">When both discovery fields are set, the printer is found by hostname on Ethernet; its numerical IP can change.</p><label>Header<input name="station_name"></label><label>Subtitle<input name="subtitle"></label><label>Footer<textarea name="footer"></textarea></label>
+<div class="two"><label>Feed before cut (mm)<input name="feed_mm" type="number" min="0" max="200"></label><label>Logo width (dots)<select name="logo_width"><option>256</option><option>384</option><option>512</option></select></label></div>
+<div class="two"><label>Graphics protocol<select name="graphics_mode"><option value="modern">Modern Epson graphics</option><option value="legacy">Legacy raster</option></select></label>
+<label>Cut mode<select name="cut_mode"><option value="none">No automatic cut</option><option value="partial">Normal partial cut</option><option value="feed_partial">Feed and partial cut</option><option value="paper_saving">Paper-saving partial cut</option></select></label></div>
+<div class="two"><label>Print area limit (dots from left)<input name="print_area_dots" type="number" min="128" max="512" required></label>
+<label>Left margin (dots)<input name="print_margin_left" type="number" min="0" max="128" required></label></div>
+<h3>Receipt pictures</h3><div class="two"><label>Maximum pictures per receipt<input name="max_images_per_receipt" type="number" min="1" max="25" step="1" required></label><label>Maximum picture width (dots)<input name="image_width_dots" type="number" min="128" max="512" step="8" required></label></div><label>Maximum source image upload (MiB)<input name="max_image_upload_mib" type="number" min="1" max="12" step="1" required></label><p class="small">An 80 mm roll has up to 512 printable dots (about 72 mm) in standard column mode. Photos keep their proportions unless you crop them.</p><h3>Visitor print limits</h3><div class="two"><label>Prints per IP per rolling hour<input name="max_jobs_per_hour_per_ip" type="number" min="1" max="100" step="1" required></label><label>Minimum seconds between visitor prints (global)<input name="global_min_interval_seconds" type="number" min="0" max="3600" step="1" required></label></div><p class="small">Default: 6 prints per IP per rolling 60 minutes and a 10-second global cooldown. The cooldown applies across visitors; authenticated NFC owner prints are exempt. Queue capacity stays limited.</p><label class="check"><input name="logo_enabled" type="checkbox">Print logo</label><label class="check"><input name="dry_run" type="checkbox">Dry run</label><label class="check"><input name="challenge_enabled" type="checkbox">Require six-digit web print code (shown on e-paper)</label>
 <label class="check"><input name="pet_draft_reactions" type="checkbox">Pet reacts to completed fine fields</label>
+<h3>Temporary print passes</h3><div class="two"><label>Accepted prints per new pass<input name="pass_max_prints" type="number" min="1" max="50" required></label>
+<label>Validity in minutes<input name="pass_duration_minutes" type="number" min="1" max="1440" required></label></div>
 <div class="controls"><button type="submit">Save settings</button></div></form></div>
-<div class="card"><h2>Owner print pass</h2><p class="small">HTTPS administrator only. Generate a temporary code to bypass the display challenge. Share only with trusted people; normal print rate limits still apply.</p><button id="get-print-pass" class="secondary" type="button">Get temporary print pass</button><p id="owner-pass" class="big"></p><img id="owner-pass-qr" alt="Owner print pass QR code" hidden style="max-width:180px;background:white"><p class="small">The pass expires automatically and is separate from the administrator token.</p></div><div class="card"><h2>Header image</h2><img id="logo" src="/api/logo" alt="Header image" onerror="this.hidden=true">
+<div><section class="card" id="printer-details" hidden><h2>Printer diagnostics</h2>
+<dl id="diagnostics-list"></dl><button class="secondary" id="refresh-diagnostics" type="button">Refresh diagnostics</button></section>
+<section class="card" id="pass-panel" hidden><h2>Temporary print passes</h2>
+<p>Each pass has its own expiry and print allowance. Visitor rate limits still apply.</p>
+<div class="controls"><button id="get-print-pass" type="button">Issue pass</button>
+<button id="refresh-passes" class="secondary" type="button">Refresh passes</button></div>
+<p id="owner-pass" class="big" style="overflow-wrap:anywhere"></p><a id="owner-pass-link" hidden>Open shareable guest link</a>
+<img id="owner-pass-qr" alt="Temporary print pass QR code" hidden style="display:block;max-width:180px;background:white">
+<div id="pass-list"></div></section>
+<div class="card"><h2>Header image</h2><img id="logo" src="/api/logo" alt="Header image" onerror="this.hidden=true">
 <label>Upload logo (administrator)<input type="file" id="upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff"></label>
 <button class="secondary" id="remove-logo">Remove logo</button>
-<p class="small">Keep this station on a trusted local network. The administrator token is sent only to the station.</p></div></div></section>
-</main><script>
+<p class="small">Keep this station on a trusted local network. The administrator token is sent only to the station.</p></div></div></div></section>
+</main>
+<dialog id="image-editor" aria-labelledby="image-editor-title">
+<h2 id="image-editor-title">Edit image</h2>
+<div class="grid"><div>
+<div class="controls"><button class="secondary" id="rotate-left" type="button">Rotate left</button><button class="secondary" id="rotate-right" type="button">Rotate right</button><output id="rotation-value"></output></div>
+<form id="image-options"><div class="field-grid">
+<label class="check"><input name="flip_x" type="checkbox">Flip horizontally</label>
+<label class="check"><input name="flip_y" type="checkbox">Flip vertically</label>
+<label>Width and crop<select name="fit"><option value="original">Fit within configured width</option><option value="fit">Fit to configured width</option><option value="fill">Fill and crop</option><option value="maximum">Maximum printable width</option></select></label>
+<label>Alignment<select name="align"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
+<label id="fill-height-field">Fill height in dots<input name="fill_height" type="number" min="8" max="1024" step="1"></label>
+<label>Dithering<select name="dither"><option value="diffusion">Floyd–Steinberg</option><option value="ordered">Ordered</option><option value="none">Threshold only</option></select></label>
+<label>Brightness<input name="brightness" type="range" min=".1" max="2" step=".05"></label>
+<label>Contrast<input name="contrast" type="range" min=".1" max="3" step=".05"></label>
+<label>Gamma<input name="gamma" type="range" min=".2" max="4" step=".05"></label>
+<label>Black-and-white threshold<input name="threshold" type="range" min="1" max="254"></label>
+<label class="check"><input name="invert" type="checkbox">Invert black and white</label>
+<label class="check"><input name="auto_contrast" type="checkbox">Auto contrast</label>
+</div><details><summary>Crop and position</summary><div class="field-grid">
+<label>Crop left<input name="left" type="range" min="0" max=".99" step=".01"></label>
+<label>Crop right<input name="right" type="range" min=".01" max="1" step=".01"></label>
+<label>Crop top<input name="top" type="range" min="0" max=".99" step=".01"></label>
+<label>Crop bottom<input name="bottom" type="range" min=".01" max="1" step=".01"></label>
+<label>Zoom<input name="zoom" type="range" min="1" max="5" step=".05"></label>
+<label>Horizontal position<input name="x" type="range" min="0" max="1" step=".01"></label>
+<label>Vertical position<input name="y" type="range" min="0" max="1" step=".01"></label>
+</div></details></form></div>
+<div><h3>Thermal preview</h3><p id="image-preview-status" role="status"></p>
+<button id="image-retry" class="secondary" type="button" hidden>Retry preview</button>
+<div id="image-preview-paper"><img id="thermal-preview" alt="Processed monochrome image" hidden></div></div></div>
+<div class="controls editor-actions">
+<button id="apply-image" type="button" disabled>Apply image</button><button id="cancel-image" type="button" class="secondary">Cancel</button>
+<button id="image-undo" type="button" class="secondary">Undo</button><button id="image-redo" type="button" class="secondary">Redo</button>
+<button id="image-reset" type="button" class="secondary">Reset edits</button></div>
+</dialog>
+<script src="/creative.js"></script><script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c]));
-let settings={station_name:'FMI PRINT STATION',subtitle:'Department of Unlicensed Howling',footer:'AWOO responsibly!',max_images_per_receipt:2,image_width_dots:384,max_image_upload_mib:12};
+let settings={station_name:'FMI PRINT STATION',subtitle:'Department of Unlicensed Howling',footer:'AWOO responsibly!',
+ max_images_per_receipt:2,image_width_dots:512,max_image_upload_mib:12,print_area_dots:512,print_margin_left:0};
 const secureAdmin = location.protocol === "https:";
-if(location.hash.startsWith('#pass=')){
- const pass=decodeURIComponent(location.hash.slice(6)).toUpperCase();
- if(/^[A-Z2-7]{10}$/.test(pass))$('#print-pass').value=pass;
+function readGuestFragment(){
+ const params=new URLSearchParams(location.hash.slice(1));
+ if(!params.has('code')&&!params.has('pass'))return;
+ const code=params.get('code')||'';
+ const pass=params.get('pass')||'';
+ $('#challenge-code').value=/^[0-9]{6}$/.test(code)?code:'';
+ $('#print-pass').value=/^[A-Za-z0-9_-]{32}$/.test(pass)?pass:'';
+ if(pass&&!$('#print-pass').value)notice('This print pass is outdated. Ask for a new pass.',true);
  history.replaceState(null,'',location.pathname+location.search+'#fines');
 }
+readGuestFragment();
 document.querySelectorAll("[data-admin-nav]").forEach(el=>{el.hidden=!secureAdmin});
 let historyUnlocked=false;
 let historyJobs=[];
 function notice(msg,bad=false){$('#flash').className=bad?'error':'ok';$('#flash').textContent=msg}
-function navigate(){let page=location.hash.slice(1)||'home';if(!['home','fines','custom-fine','custom','history','settings'].includes(page)||(page==='history'||page==='settings')&&!secureAdmin)page='home';document.querySelectorAll('.panel').forEach(n=>n.hidden=n.id!=='page-'+page);document.querySelectorAll('nav a').forEach(n=>n.classList.toggle('active',n.dataset.page===page));if(page==='home')refresh();if(page==='history'&&!historyUnlocked)$('#history-token').value=''}
-window.addEventListener('hashchange',navigate);navigate();
+function navigate(){
+ let page=location.hash.slice(1)||'home';
+ if(!['home','fines','custom-fine','custom','history','settings'].includes(page)||
+    (page==='history'||page==='settings')&&!secureAdmin)page='home';
+ document.querySelectorAll('.panel').forEach(n=>n.hidden=n.id!=='page-'+page);
+ document.querySelectorAll('nav a').forEach(n=>n.classList.toggle('active',n.dataset.page===page));
+ if(page==='home')refresh();
+ if(page==='history'&&!historyUnlocked)$('#history-token').value='';
+}
+window.addEventListener('hashchange',()=>{readGuestFragment();navigate()});navigate();
 $('#goto-fines').onclick=()=>location.hash='fines';$('#goto-custom-fine').onclick=()=>location.hash='custom-fine';$('#goto-custom').onclick=()=>location.hash='custom';
-async function api(path,method='GET',body,overrideToken){const headers=body?{'Content-Type':'application/json'}:{};const token=overrideToken===undefined?$('#token').value:overrideToken;if(token)headers['X-FMI-Admin']=token;const response=await fetch(path,{method,headers,body:body?JSON.stringify(body):undefined});const data=await response.json();if(!response.ok)throw Error(data.error||'Request failed');return data}
-function printCredentials(){return {challenge_code:$('#challenge-code').value.trim(),print_pass:$('#print-pass').value.trim().toUpperCase()}}
+async function responseData(response){
+ let data;
+ try{data=await response.json()}catch{
+  throw Error(response.status>=500?'Print Pet is temporarily unavailable. Try again shortly.':'Print Pet returned an unexpected response. Try again.');
+ }
+ if(!response.ok){
+  const error=new Error(data?.error||'Request failed ('+response.status+')');
+  error.code=data?.code;
+  if(error.code==='guest_code_invalid')$('#challenge-code').value='';
+  if(/^pass_/.test(error.code||''))$('#print-pass').value='';
+  throw error;
+ }
+ return data;
+}
+async function api(path,method='GET',body,overrideToken){
+ const headers=body?{'Content-Type':'application/json'}:{};
+ const token=overrideToken===undefined?$('#token').value:overrideToken;
+ if(token)headers['X-FMI-Admin']=token;
+ let response;
+ try{response=await fetch(path,{method,headers,body:body?JSON.stringify(body):undefined})}
+ catch{throw Error('Connection to Print Pet failed. Check the event Wi-Fi and try again.')}
+ return responseData(response);
+}
+function printCredentials(){return {challenge_code:$('#challenge-code').value.trim(),print_pass:$('#print-pass').value.trim()}}
+function printAccepted(result){if(result.guest_code_used)$('#challenge-code').value='';refresh()}
 function fineData(){return {...Object.fromEntries(new FormData($('#fine'))),...printCredentials()}}
 function drawFine(){
  const f=fineData(),line='--------------------------------';
@@ -113,7 +221,7 @@ function drawFine(){
  $('#fine-preview').textContent=lines.join('\n');
 }
 $('#fine').addEventListener('input',drawFine);$('#fine').addEventListener('change',drawFine);$('#fine').addEventListener('reset',()=>setTimeout(drawFine,0));
-$('#fine').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const result=await api('/api/print','POST',fineData());notice('Queued receipt #'+result.id+'; check history for the outcome');refresh()}catch(err){notice(err.message,true)}finally{b.disabled=false}};
+$('#fine').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const result=await api('/api/print','POST',fineData());notice('Queued receipt #'+result.id+'; check history for the outcome');printAccepted(result)}catch(err){notice(err.message,true)}finally{b.disabled=false}};
 
 function customFineData(){
  return {...Object.fromEntries(new FormData($('#custom-fine'))),...printCredentials(),custom_fine:true};
@@ -140,7 +248,7 @@ $('#custom-fine').onsubmit=async e=>{
  e.preventDefault();const b=e.submitter;b.disabled=true;
  try{
   const result=await api('/api/print','POST',customFineData());
-  notice('Custom fine #'+result.id+' queued; check history for outcome');refresh();
+  notice('Custom fine #'+result.id+' queued; check history for outcome');printAccepted(result);
  }catch(err){notice(err.message,true)}
  finally{b.disabled=false}
 };
@@ -179,107 +287,7 @@ for(const id of ['fine','custom-fine']){
   });
 }
 
-async function prepareImage(file,brightness=25){
-  if(!file)throw Error('Select an image first');
-  if(file.size>Number(settings.max_image_upload_mib||12)*1024*1024)throw Error('Source file exceeds the configured image upload limit');
-  // Keep original image local to this request; the printer converts it
-  // to monochrome with the configured width using Pillow. The full source is NOT saved in
-  // receipt history, only the resulting compact PNG.
-  const resp=await fetch('/api/image/prepare',{
-    method:'POST',
-    credentials:'same-origin',
-    headers:{'Content-Type':'application/octet-stream','X-FMI-Image-Brightness':String(brightness)},
-    body:file
-  });
-  let data;
-  try{data=await resp.json()}catch{throw Error('Print Pet image conversion unavailable')}
-  if(!resp.ok)throw Error(data.error||'Image conversion failed');
-  if(!data.image||data.image.length>131072)throw Error('Printer returned an invalid image');
-  notice('Pillow resized '+data.source_width+'×'+data.source_height+
-    ' to '+data.width+'×'+data.height+' monochrome ('+data.bytes+' bytes)');
-  return data.image;
-}
-function makeRow(type='text',text='',label='',image=''){
-  const div=document.createElement('div');div.className='line-editor';
-  div.innerHTML='<div class="two"><label>Element type<select class="type"><option value="text">Text</option><option value="heading">Heading</option><option value="pair">Label / value</option><option value="rule">Divider line</option><option value="blank">Blank line</option><option value="image">Image</option></select></label><label class="label-field">Label<input class="item-label" maxlength="40"></label></div><label class="text-field">Content<input class="item-text" maxlength="160"></label><div class="image-field"><label>PNG, JPG, WebP, GIF or BMP (up to 12 MiB)<input type="file" class="item-upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff"></label><label>Lighten photo <input type="range" class="item-brightness" min="0" max="70" step="5" value="25"></label><div class="controls"><button type="button" class="secondary item-reprocess">Reconvert brightness</button><span class="item-brightness-label small">+25 midtone</span></div><img class="item-preview" style="max-width:100%;max-height:160px;background:white" alt="Receipt image preview"></div><div class="controls"><button class="secondary remove" type="button">Remove</button><button class="secondary up" type="button">↑</button><button class="secondary down" type="button">↓</button></div>';
-  $('#lines').appendChild(div);
-  div.querySelector('.type').value=type;div.querySelector('.item-label').value=label;div.querySelector('.item-text').value=text;
-  div._image=image;
-  const refreshRow=()=>{const t=div.querySelector('.type').value;div.querySelector('.label-field').hidden=t!=='pair';div.querySelector('.text-field').hidden=t==='rule'||t==='blank'||t==='image';div.querySelector('.image-field').hidden=t!=='image';div.querySelector('.item-preview').hidden=!div._image;if(div._image)div.querySelector('.item-preview').src='data:image/png;base64,'+div._image;drawCustom()};
-  div.querySelector('.type').addEventListener('change',refreshRow);
-  div.querySelectorAll('.item-label,.item-text').forEach(n=>n.addEventListener('input',drawCustom));
-  div._source=null;
-  const adjust=div.querySelector('.item-brightness');
-  const adjustLabel=div.querySelector('.item-brightness-label');
-  const reconvert=div.querySelector('.item-reprocess');
-  adjust.addEventListener('input',()=>{
-    adjustLabel.textContent='+'+adjust.value+' midtone';
-  });
-  async function convertPhoto(file){
-    const picker=div.querySelector('.item-upload');
-    picker.disabled=true;
-    reconvert.disabled=true;
-    const previous=div._image;
-    try{
-      notice('Converting photo for lighter thermal printing…');
-      const result=await prepareImage(file,Number(adjust.value));
-      div._image=result;
-      div._source=file;
-      refreshRow();
-    }catch(e){
-      div._image=previous;
-      notice(e.message,true);
-    }finally{
-      picker.disabled=false;
-      reconvert.disabled=false;
-      picker.value='';
-    }
-  }
-  div.querySelector('.item-upload').onchange=async()=>{
-    const file=div.querySelector('.item-upload').files[0];
-    if(file)await convertPhoto(file);
-  };
-  reconvert.onclick=async()=>{
-    if(!div._source)return notice('Choose an image first',true);
-    await convertPhoto(div._source);
-  };
-  div.querySelector('.remove').onclick=()=>{div.remove();drawCustom()};
-  div.querySelector('.up').onclick=()=>{if(div.previousElementSibling)div.parentNode.insertBefore(div,div.previousElementSibling);drawCustom()};
-  div.querySelector('.down').onclick=()=>{if(div.nextElementSibling)div.parentNode.insertBefore(div.nextElementSibling,div);drawCustom()};
-  refreshRow();
-}
-function customData(){
- const d=Object.fromEntries(new FormData($('#custom')));
- d.lines=[...document.querySelectorAll('.line-editor')].map(n=>({type:n.querySelector('.type').value,text:n.querySelector('.item-text').value,label:n.querySelector('.item-label').value,...(n.querySelector('.type').value==='image'?{image:n._image||''}:{})}));
- return d;
-}
-function customText(d){
- const lines=[d.title||'',d.subtitle||'','--------------------------------'];
- for(const item of d.lines){
-   if(item.type==='image')lines.push('[IMAGE]');
-   else if(item.type==='rule')lines.push('--------------------------------');
-   else if(item.type==='blank')lines.push('');
-   else if(item.type==='pair')lines.push(item.label+': '+item.text);
-   else lines.push(item.type==='heading'?item.text.toUpperCase():item.text);
- }
- lines.push('--------------------------------',d.footer||'');
- return lines.join('\n');
-}
-function drawCustom(){
- const d=customData(),preview=$('#custom-preview');
- preview.replaceChildren();
- const top=document.createElement('div');top.textContent=(d.title||'')+'\n'+(d.subtitle||'')+'\n--------------------------------\n';preview.append(top);
- for(const item of d.lines){
-   if(item.type==='image'&&item.image){
-     const im=document.createElement('img');im.src='data:image/png;base64,'+item.image;im.style.cssText='max-width:100%;max-height:240px;display:block;margin:auto';preview.append(im);
-   }else{
-     const span=document.createElement('div');
-     span.textContent=(item.type==='rule'?'--------------------------------':item.type==='blank'?'':item.type==='pair'?item.label+': '+item.text:item.type==='heading'?item.text.toUpperCase():item.type==='image'?'[Choose an image]':item.text);
-     preview.append(span);
-   }
- }
- const foot=document.createElement('div');foot.textContent='--------------------------------\n'+(d.footer||'');preview.append(foot);
-}
+initImageEditor();
 $('#add-line').onclick=()=>{
  if($('#lines').children.length>=25)return notice('Maximum 25 elements',true);
  makeRow();
@@ -287,7 +295,8 @@ $('#add-line').onclick=()=>{
 $('#custom').addEventListener('input',drawCustom);
 $('#reset-custom').onclick=()=>{
  $('#custom').reset();$('#lines').replaceChildren();
- makeRow('heading','HELLO WOLF');makeRow('text','One (1) complimentary AWOO');makeRow('rule');makeRow('pair','0.00','Total CHF');drawCustom();
+ makeRow({type:'heading',text:'HELLO WOLF'});makeRow({type:'text',text:'One (1) complimentary AWOO'});
+ makeRow({type:'rule'});makeRow({type:'pair',text:'0.00',label:'Total CHF'});drawCustom();
 };
 $('#custom').onsubmit=async e=>{
  e.preventDefault();const b=e.submitter;
@@ -295,7 +304,7 @@ $('#custom').onsubmit=async e=>{
  if(data.lines.some(x=>x.type==='image'&&!x.image))return notice('Choose an image or remove the empty image block',true);
  if(data.lines.filter(x=>x.type==='image').length>Number(settings.max_images_per_receipt||2))return notice('Too many images for this receipt',true);
  b.disabled=true;
- try{const result=await api('/api/custom','POST',{...data,...printCredentials()});notice('Custom receipt #'+result.id+' queued; check history for outcome');refresh()}
+ try{const result=await api('/api/custom','POST',{...data,...printCredentials()});notice('Custom receipt #'+result.id+' queued; check history for outcome');printAccepted(result)}
  catch(err){notice(err.message,true)}
  finally{b.disabled=false}
 };
@@ -310,7 +319,7 @@ function setCustom(data){
  const f=$('#custom');
  for(const k of ['title','subtitle','footer','device_name'])if(f.elements[k])f.elements[k].value=data[k]||'';
  $('#lines').replaceChildren();
- for(const row of data.lines||[])if(row&&['text','heading','pair','rule','blank','image'].includes(row.type))makeRow(row.type,row.text||'',row.label||'',row.image||'');
+ for(const row of data.lines||[])if(row&&Object.hasOwn(itemTypes,row.type))makeRow(row);
  drawCustom();
 }
 $('#save-template').onclick=()=>{
@@ -338,7 +347,7 @@ $('#export-template').onclick=()=>{
 };
 $('#import-template').onchange=async()=>{
  const f=$('#import-template').files[0];if(!f)return;
- if(f.size>100000)return notice('Template file is too large',true);
+ if(f.size>4*1024*1024)return notice('Template file is too large',true);
  try{
    const parsed=JSON.parse(await f.text());
    if(parsed.format!=='fmi-receipt-template-v1'||!parsed.receipt||!Array.isArray(parsed.receipt.lines)||parsed.receipt.lines.length>25)throw Error('Invalid template');
@@ -348,7 +357,22 @@ $('#import-template').onchange=async()=>{
 };
 refreshTemplates();
 $('#reset-custom').click();
-async function refresh(){try{const data=await api('/api/status');if(data.image_settings)Object.assign(settings,data.image_settings);$('#printer-recovery-warning').hidden=!data.printer_recovery_required;$('#printer-recovered').hidden=!data.printer_recovery_required;$('#challenge-panel').hidden=!data.challenge_enabled;$('#health').textContent='Queued: '+data.queue+' · Printed: '+data.stats.printed+' · Failed: '+data.stats.failed+' · Epson DHCP: '+(data.printer_dhcp_ip||'No matching lease');$('#mode').textContent=data.dry_run?'DRY RUN':'LIVE PRINT'}catch(err){$('#health').textContent=err.message}}
+async function refresh(){
+ try{
+  const data=await api('/api/status');
+  if(data.image_settings)Object.assign(settings,data.image_settings);
+  $('#printer-recovery-warning').hidden=!data.printer_recovery_required;
+  $('#printer-recovered').hidden=!data.printer_recovery_required;
+  $('#challenge-panel').hidden=!data.challenge_enabled&&!$('#print-pass').value;
+  $('#code-label').hidden=!data.challenge_enabled;
+  $('#challenge-instructions').hidden=!data.challenge_enabled;
+  if(!data.challenge_enabled)$('#challenge-code').value='';
+  $('#health').textContent='Printer '+data.printer_state.replaceAll('_',' ')+' · Queued '+data.queue+
+    ' · Printed '+data.stats.printed+' · Failed '+data.stats.failed;
+  $('#mode').textContent=data.dry_run?'DRY RUN':'LIVE PRINT';
+  drawCustom();
+ }catch(err){$('#health').textContent=err.message}
+}
 function lockHistory(){historyUnlocked=false;historyJobs=[];$('#history-list').replaceChildren();$('#history-detail').hidden=true;$('#history-text').textContent='';$('#history-meta').textContent='';$('#history-lock').hidden=false;$('#history-private').hidden=true;$('#history-token').value='';$('#token').value='';$('#settings-form').hidden=true}
 $('#history-lock-button').onclick=()=>{lockHistory();notice('History locked')};
 $('#history-unlock').onclick=async()=>{if(!secureAdmin)return notice('HTTPS required for admin history',true);const key=$('#history-token').value;if(!key)return notice('Enter administrator token',true);try{
@@ -363,7 +387,7 @@ $('#history-unlock').onclick=async()=>{if(!secureAdmin)return notice('HTTPS requ
 function renderHistory(jobs){historyJobs=jobs;const list=$('#history-list');list.replaceChildren();for(const job of jobs){const row=document.createElement('div');row.className='history-item';const left=document.createElement('div');const date=new Date(job.created*1000).toLocaleString();left.textContent='#'+job.id+' · '+date+' · '+job.kind.toUpperCase()+' · '+job.state.toUpperCase()+(job.error?' · '+job.error:'');const b=document.createElement('button');b.className='secondary';b.textContent='View print';b.onclick=()=>showPrint(job);const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit / Reprint';edit.onclick=()=>loadJob(job);row.append(left,b,edit);list.appendChild(row)}if(!jobs.length)list.textContent='No jobs yet'}
 $('#load-history').onclick=async()=>{if(!historyUnlocked)return notice('Unlock history first',true);try{const data=await api('/api/history');renderHistory(data.jobs);notice('History loaded')}catch(err){notice(err.message,true)}};
 function showPrint(job){$('#history-detail').hidden=false;$('#history-meta').textContent='Job #'+job.id+' · '+new Date(job.created*1000).toLocaleString()+' · '+job.state+' · Source IP: '+(job.source_ip||'not recorded')+' · Reverse DNS: '+(job.reverse_dns||'not available')+' · Browser / OS: '+(job.user_agent||'not recorded');$('#history-text').textContent=job.receipt.rendered_text||'(Exact print text unavailable for this old record)';}
-function loadJob(job){const data=job.receipt;if(job.kind==='custom'){const f=$('#custom');f.elements.title.value=data.title;f.elements.subtitle.value=data.subtitle;f.elements.footer.value=data.footer;$('#lines').replaceChildren();for(const item of data.lines)makeRow(item.type,item.text,item.label,item.image||'');drawCustom();location.hash='custom'}else if(data.custom_fine){const f=$('#custom-fine');for(const k of ['fine_title','fine_status','name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawCustomFine();location.hash='custom-fine'}else{const f=$('#fine');for(const k of ['name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawFine();location.hash='fines'}notice('Loaded job #'+job.id+' into editor; printing creates a new history entry')}
+function loadJob(job){const data=job.receipt;if(job.kind==='custom'){const f=$('#custom');f.elements.title.value=data.title;f.elements.subtitle.value=data.subtitle;f.elements.footer.value=data.footer;$('#lines').replaceChildren();for(const item of data.lines)makeRow(item);drawCustom();location.hash='custom'}else if(data.custom_fine){const f=$('#custom-fine');for(const k of ['fine_title','fine_status','name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawCustomFine();location.hash='custom-fine'}else{const f=$('#fine');for(const k of ['name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawFine();location.hash='fines'}notice('Loaded job #'+job.id+' into editor; printing creates a new history entry')}
 async function unlockSettings(silent=false){
  if(!secureAdmin)return;
  try{
@@ -378,8 +402,12 @@ async function unlockSettings(silent=false){
      if(form.elements[k].type==='checkbox')form.elements[k].checked=!!v;
      else form.elements[k].value=v;
    }
+   form.elements.cut_mode.value=settings.cut_mode||(settings.cut?'partial':'none');
    form.hidden=false;
-   drawFine();drawCustomFine();
+   $('#printer-details').hidden=false;
+   $('#pass-panel').hidden=false;
+   drawFine();drawCustomFine();drawCustom();
+   refreshDiagnostics();refreshPasses();
    if(!silent)notice('Settings unlocked; browser remembered for 30 days');
  }catch(err){
    if(!silent)notice(err.message,true);
@@ -391,12 +419,91 @@ $('#admin-logout').onclick=async()=>{
  try{
    await api('/api/admin/logout','POST',{});
    $('#token').value='';$('#settings-form').hidden=true;
-   lockHistory();notice('This browser was forgotten');
+   lockHistory();
+   $('#printer-details').hidden=true;$('#pass-panel').hidden=true;
+   $('#diagnostics-list').replaceChildren();$('#pass-list').replaceChildren();
+   $('#owner-pass').textContent='';
+   for(const field of ['#owner-pass-qr','#owner-pass-link']){$(field).hidden=true;$(field).removeAttribute(field.endsWith('qr')?'src':'href')}
+   notice('This browser was forgotten');
  }catch(err){notice(err.message,true)}
 };
-$('#settings-form').onsubmit=async e=>{e.preventDefault();const form=e.target,data={};for(const k of ['printer_host','printer_port','printer_mac','printer_mdns_name','printer_interface','station_name','subtitle','footer','feed_mm','logo_width','max_jobs_per_hour_per_ip','global_min_interval_seconds','max_images_per_receipt','image_width_dots','max_image_upload_mib'])data[k]=form.elements[k].value;for(const k of ['logo_enabled','cut','dry_run','challenge_enabled','pet_draft_reactions'])data[k]=form.elements[k].checked;try{settings=await api('/api/settings','POST',data);notice('Settings saved');drawFine();drawCustomFine();refresh()}catch(err){notice(err.message,true)}};
-$('#get-print-pass').onclick=async()=>{try{const data=await api('/api/bypass');$('#owner-pass').textContent=data.token;$('#owner-pass-qr').src='data:image/png;base64,'+data.qr_png_base64;$('#owner-pass-qr').hidden=false;notice('Temporary print pass issued; expires within 10 minutes')}catch(err){notice(err.message,true)}};
-$('#probe').onclick=async()=>{try{notice((await api('/api/probe','POST',{})).message)}catch(err){notice(err.message,true)}};
+$('#settings-form').onsubmit=async e=>{
+ e.preventDefault();
+ const form=e.target,data=Object.fromEntries(new FormData(form));
+ for(const k of ['logo_enabled','dry_run','challenge_enabled','pet_draft_reactions'])data[k]=form.elements[k].checked;
+ data.cut=data.cut_mode!=='none';
+ try{settings=await api('/api/settings','POST',data);notice('Settings saved');drawFine();drawCustomFine();refresh();refreshDiagnostics()}
+ catch(err){notice(err.message,true)}
+};
+function statusName(value){return value?value.replaceAll('_',' '):'Unknown'}
+function dateLabel(value){return value?new Date(value*1000).toLocaleString():'Unknown'}
+function signal(value,yes,no){return value===true?yes:value===false?no:'Unknown'}
+async function refreshDiagnostics(run=false){
+ try{
+  const d=await api('/api/diagnostics',run?'POST':'GET',run?{}:undefined);
+  const messages={adapter_unavailable:'Ethernet adapter unavailable',printer_unreachable:'Printer unreachable',
+   printer_error:'Reachable · printer error',printer_offline:'Reachable · offline',cover_open:'Reachable · cover open',
+   paper_empty:'Reachable · paper empty',recovery_required:'Recovery required',busy:'Busy',ready:'Ready',
+   unknown:'Printer status unknown',dry_run:'Dry run'};
+  const rows={
+   'Connection':messages[d.connection]||'Unknown','Printer model':d.model,'Model ID':d.model_id,
+   'Firmware':d.firmware,'IP address':d.ip,'MAC address':d.mac,'Ethernet interface':d.interface,
+   'Paper':d.cover_open?'Unknown while open':d.paper_out?'Empty':d.paper_near_end?'Near end':signal(d.paper_out,'Empty','Present'),
+   'Paper near end':d.cover_open?'Unknown while open':signal(d.paper_near_end,'Yes','No'),'Cover':signal(d.cover_open,'Open','Closed'),
+   'Cutter error':signal(d.cutter_error,'Yes','No'),'Recoverable error':signal(d.recoverable_error,'Yes','No'),
+   'Automatically recoverable error':signal(d.auto_recoverable_error,'Yes','No'),'Unrecoverable error':signal(d.unrecoverable_error,'Yes','No'),
+   'Automatic status reply':signal(d.asb,'Received','Unavailable'),
+   'Graphics protocol':d.graphics_mode,'Last successful communication':dateLabel(d.last_communication),
+   'Last confirmed print':dateLabel(d.last_print),'Last print sent':dateLabel(d.last_sent),'Recovery required':signal(d.recovery_required,'Yes','No'),
+   'Lifetime paper feed':d.paper_feed_m==null?null:d.paper_feed_m+' m',
+   'Lifetime feed lines':d.counters?.paper_feed_lines,'Lifetime cuts':d.counters?.cuts,
+   'Lifetime head strokes':d.counters?.head_strokes,'Lifetime power-on hours':d.counters?.power_on_hours
+  };
+  const list=$('#diagnostics-list');list.replaceChildren();
+  for(const [label,value] of Object.entries(rows)){
+   const dt=document.createElement('dt'),dd=document.createElement('dd');
+   dt.textContent=label;dd.textContent=value??'Unknown';list.append(dt,dd);
+  }
+  if(run)notice(messages[d.connection]||'Printer status unknown');
+ }catch(err){notice(err.message,true)}
+}
+async function refreshPasses(){
+ try{
+  const {passes}=await api('/api/passes');
+  const list=$('#pass-list');list.replaceChildren();
+  if(!passes.length)list.textContent='No passes issued';
+  for(const pass of passes){
+   const row=document.createElement('div');row.className='pass-item';
+   const info=document.createElement('p');
+   info.textContent='#'+pass.id+' · '+statusName(pass.state)+' · '+pass.remaining+'/'+pass.maximum+
+    ' prints left · expires '+dateLabel(pass.expires);
+   row.append(info);
+   if(pass.state==='active'){
+    const button=document.createElement('button');button.textContent='Revoke pass';button.className='secondary';
+    button.onclick=async()=>{try{await api('/api/passes/revoke','POST',{id:pass.id});refreshPasses()}catch(e){notice(e.message,true)}};
+    row.append(button);
+   }
+   list.append(row);
+  }
+ }catch(err){notice(err.message,true)}
+}
+$('#get-print-pass').onclick=async e=>{
+ const button=e.currentTarget;button.disabled=true;
+ try{
+  const data=await api('/api/bypass','POST',{});
+  $('#owner-pass').textContent=data.token;
+  $('#owner-pass-qr').src='data:image/png;base64,'+data.qr_png_base64;
+  $('#owner-pass-qr').hidden=false;
+  $('#owner-pass-link').href=data.url;
+  $('#owner-pass-link').hidden=false;
+  notice(data.maximum+' prints available until '+dateLabel(data.expires));
+  refreshPasses();
+ }catch(err){notice(err.message,true)}
+ finally{button.disabled=false}
+};
+$('#probe').onclick=()=>refreshDiagnostics(true);
+$('#refresh-diagnostics').onclick=async e=>{const b=e.currentTarget;b.disabled=true;await refreshDiagnostics(true);b.disabled=false};
+$('#refresh-passes').onclick=refreshPasses;
 $('#upload').onchange=async()=>{const file=$('#upload').files[0];if(!file)return;if(file.size>1500000)return notice('Max file size is 1.5MB',true);const encoded=await new Promise((res,rej)=>{const reader=new FileReader();reader.onload=()=>res(reader.result.split(',')[1]);reader.onerror=rej;reader.readAsDataURL(file)});try{await api('/api/logo','POST',{data:encoded});$('#logo').hidden=false;$('#logo').src='/api/logo?v='+Date.now();notice('Logo uploaded')}catch(err){notice(err.message,true)}};
 $('#remove-logo').onclick=async()=>{try{await api('/api/logo/remove','POST',{});$('#logo').hidden=true;notice('Logo removed')}catch(err){notice(err.message,true)}};
 drawFine();refresh();if(secureAdmin)unlockSettings(true);

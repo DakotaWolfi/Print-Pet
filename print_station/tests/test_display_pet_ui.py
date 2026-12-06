@@ -33,4 +33,15 @@ class DisplayLayoutTests(unittest.TestCase):
         with_code=render(dict(BASE,challenge_code="123456"),rotation=0).tobytes()
         self.assertNotEqual(plain,with_code)
 
+    def test_scannable_qr_and_digits_share_rotated_code(self):
+        import zxingcpp
+        url = "http://192.168.200.7:8767/"
+        for code in ("123456", "320415", ""):
+            with self.subTest(code=code):
+                screen = render(dict(BASE, guest_url=url, challenge_code=code), rotation=0)
+                code_image = screen.crop((175, 20, 250, 95)).convert("L")
+                decoded = zxingcpp.read_barcode(code_image)
+                self.assertIsNotNone(decoded)
+                self.assertEqual(decoded.text, url + ("#code=" + code if code else ""))
+
 if __name__=="__main__":unittest.main()

@@ -1,10 +1,10 @@
 import unittest
-import time
 import tempfile
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import challenge
+import print_pass
 
 class ChallengeTests(unittest.TestCase):
     def setUp(self):
@@ -34,12 +34,11 @@ class ChallengeTests(unittest.TestCase):
             challenge.init_print_code(path)
             self.assertEqual(challenge.display_code(self.key,path),second)
 
-    def test_owner_pass_is_distinct_and_expires(self):
-        now=1800000022
-        token=challenge.pass_token(self.key,now)
-        self.assertEqual(len(token),10)
-        self.assertTrue(challenge.check_pass(self.key,token,now))
-        self.assertFalse(challenge.check_pass(self.key,token,now+600))
-        self.assertFalse(challenge.check_code(self.key,token,now))
+    def test_pass_and_display_code_are_distinct(self):
+        token = print_pass.generate()
+        self.assertEqual(len(token), 32)
+        self.assertFalse(challenge.check_code(self.key, token))
+        with self.assertRaises(print_pass.InvalidPass):
+            print_pass.digest("ABCDEFGH23")  # obsolete time-window pass format
 
 if __name__=="__main__": unittest.main()
