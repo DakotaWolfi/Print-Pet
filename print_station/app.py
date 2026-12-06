@@ -48,6 +48,7 @@ IMAGE_INTAKE_SLOT=threading.BoundedSemaphore(1)
 IMAGE_PREPARE_SLOTS=threading.BoundedSemaphore(2)
 IMAGE_PREPARE_LOCK=threading.Lock()
 IMAGE_PREPARE_HISTORY={}
+IMAGE_INTAKE_HISTORY={}
 from pet_activity import current as pet_current, report as pet_report, presentation as pet_presentation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -1138,6 +1139,17 @@ class Handler(BaseHTTPRequestHandler):
             if not IMAGE_INTAKE_SLOT.acquire(blocking=False):
                 return self.reply(429,{"error":"The wolf is preparing another photo. Retry shortly."})
             try:
+                ip=request_identity(self)
+                now=time.monotonic()
+                with IMAGE_PREPARE_LOCK:
+                    stale=[key for key,values in IMAGE_INTAKE_HISTORY.items() if not values or now-values[-1]>=60]
+                    for key in stale:IMAGE_INTAKE_HISTORY.pop(key,None)
+                    recent=[t for t in IMAGE_INTAKE_HISTORY.get(ip,[]) if now-t<60]
+                    if len(recent)>=12:
+                        return self.reply(429,{"error":"Photo imports limited to 12 per minute"})
+                    if ip not in IMAGE_INTAKE_HISTORY and len(IMAGE_INTAKE_HISTORY)>=1000:
+                        return self.reply(429,{"error":"Photo intake busy; retry shortly"})
+                    IMAGE_INTAKE_HISTORY[ip]=recent+[now]
                 with tempfile.TemporaryDirectory(prefix="fmi-photo-") as temp:
                     source=Path(temp)/"source"
                     output=Path(temp)/"normalized"
@@ -1150,7 +1162,7 @@ class Handler(BaseHTTPRequestHandler):
                             while remaining:
                                 if time.monotonic()>deadline:
                                     raise TimeoutError()
-                                data=self.rfile.read(min(remaining,1024*1024))
+                                data=self.rfile.read1(min(remaining,1024*1024))
                                 if not data:
                                     return self.reply(400,{"error":"Photo upload was incomplete"})
                                 stream.write(data)
