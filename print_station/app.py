@@ -855,7 +855,15 @@ class Handler(BaseHTTPRequestHandler):
                 "mac": state.get("mac") or self.conf["printer_mac"] or None,
                 "recovery_required": printer_recovery_required()}
 
-    def issue_pass(self):
+    def issue_pass(self, payload=None):
+        payload = {} if payload is None else payload
+        values = {}
+        for key in ("pass_max_prints", "pass_duration_minutes"):
+            value = payload.get(key, self.conf[key])
+            minimum, maximum = SETTINGS_LIMITS[key]
+            if type(value) is not int or not minimum <= value <= maximum:
+                return self.reply(400, {"error": f"{key} must be an integer from {minimum} to {maximum}"})
+            values[key] = value
         import qrcode
         url = guest_access.guest_url(self.conf)
         if not url:
@@ -864,7 +872,7 @@ class Handler(BaseHTTPRequestHandler):
         qr_url = guest_access.authorize_url(url, "pass", token)
         buf = io.BytesIO()
         qrcode.make(qr_url).save(buf, format="PNG")
-        record = receipt_store.issue_pass(token, self.conf["pass_max_prints"], self.conf["pass_duration_minutes"] * 60)
+        record = receipt_store.issue_pass(token, values["pass_max_prints"], values["pass_duration_minutes"] * 60)
         return self.reply(201, {**record, "token": token, "url": qr_url,
                                 "qr_png_base64": base64.b64encode(buf.getvalue()).decode("ascii")})
 
@@ -1001,7 +1009,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not admin_allowed(self):
                     return self.reply(403, {"error": "Admin token required"})
                 if path == "/api/bypass":
-                    return self.issue_pass()
+                    return self.issue_pass(payload)
                 if path == "/api/passes/revoke":
                     ident = payload.get("id")
                     if type(ident) is not int or not 0 < ident < 2**63:
