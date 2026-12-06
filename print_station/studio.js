@@ -3,7 +3,8 @@
 const studioTypes={text:'Text',stamp:'Warning stamp',image:'Photo',qr:'QR Code',code128:'Code 128',ean13:'EAN-13',
  datamatrix:'DataMatrix',aztec:'Aztec',frame:'Frame',rectangle:'Rectangle',ellipse:'Ellipse',
  line:'Horizontal line',vertical:'Vertical line',separator:'Separator'};
-const studioLimits={max_height_dots:12000,dpi:180};
+const studioLimits={max_height_dots:12000,max_layer_width:4096,max_layer_height:6000,
+ max_layer_pixels:3000000,workspace_overhang:4096,dpi:180};
 const studioStartingPaper=240;
 const studioExtensionMm=100;
 const studioMaxObjects=82;
@@ -15,6 +16,7 @@ let studioWarnings={},studioCapacities={},studioRenderTimer,studioEpoch=0,studio
 let previewAt=-1;
 let insertingPhoto=false;
 let studioPress,studioDrag,studioEdgeFrame=0;
+let studioView,studioEditScroll;
 
 function studioId(){
  const bits=new Uint32Array(2);crypto.getRandomValues(bits);
@@ -27,13 +29,14 @@ function boxFor(item){
  const h=(Math.abs(Math.sin(a))*item.w+Math.abs(Math.cos(a))*item.h)/2;
  return {w,h,left:item.x-w,right:item.x+w,top:item.y-h,bottom:item.y+h};
 }
-function studioContentLength(){
- return Math.max(0,...artwork.objects.map(item=>Math.ceil(boxFor(item).bottom-.501)));
+function studioContentLength(items=artwork.objects){
+ const boxes=items.map(boxFor).filter(box=>Math.floor(box.left+.501)<artwork.width&&Math.ceil(box.right-.501)>0);
+ return Math.min(studioLimits.max_height_dots,Math.max(0,...boxes.map(box=>Math.ceil(box.bottom-.501))));
 }
 function studioLength(){
- return Math.max(artwork.length,studioContentLength());
+ return artwork.automaticLength?Math.max(artwork.length,studioContentLength(),artwork.objects.length?1:0):artwork.length;
 }
-function paperMm(dots){return Number((dots*25.4/studioLimits.dpi).toFixed(2))}
+function paperMm(dots){return Math.round(dots*25.4/studioLimits.dpi)}
 function paperDots(mm){return Math.round(mm*studioLimits.dpi/25.4)}
 function collisions(item){
  const b=boxFor(item);
@@ -43,12 +46,21 @@ function collisions(item){
     Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
  },0);
 }
+function studioGeometryLimits(){
+ const overhang=studioLimits.workspace_overhang;
+ return [['x',-overhang,512+overhang],['y',-overhang,studioLimits.max_height_dots+overhang],
+  ['w',1,studioLimits.max_layer_width],['h',1,studioLimits.max_layer_height],['rotation',0,359]];
+}
+function layerPixels(exclude){
+ return artwork.objects.reduce((sum,item)=>sum+(item.id===exclude?0:item.w*item.h),0);
+}
 function place(item,old=null,snap=false){
- const b=boxFor(item), width=artwork.width;
- const paperEnd=artwork.automaticLength?studioLimits.max_height_dots:artwork.length;
- if(b.w*2>width+.01||b.h*2>paperEnd+.01)return null;
  const x=snap?Math.round(item.x/8)*8:item.x, y=snap?Math.round(item.y/8)*8:item.y;
- const candidate={...item,x:limit(x,b.w,width-b.w),y:limit(y,b.h,paperEnd-b.h)};
+ const candidate={...item,x:Math.round(x*100)/100,y:Math.round(y*100)/100};
+ for(const [key,min,max] of studioGeometryLimits()){
+  if(!Number.isFinite(candidate[key])||candidate[key]<min||candidate[key]>max)return null;
+ }
+ if(layerPixels(candidate.id)+candidate.w*candidate.h>studioLimits.max_layer_pixels)return null;
  const moved=!old||['x','y','w','h','rotation'].some(key=>Math.abs(candidate[key]-old[key])>.001);
  if(moved&&studioOptions.prevent&&collisions(candidate)>=Math.max(.001,old?collisions(old):0))return null;
  return candidate;
@@ -62,7 +74,7 @@ function preserveHistory(stack,snapshot){
  }
 }
 function retainStudioAssets(){
- const images=new Set([artwork,...studioUndo,...studioRedo].flatMap(doc=>doc.objects.map(item=>item.image)));
+ const images=new Set([artwork,...studioUndo,...studioRedo].flatMap(doc=>doc.objects.filter(item=>item.image).map(studioPhotoKey)));
  for(const image of studioSources.keys())if(!images.has(image))studioSources.delete(image);
  // Keep recent originals for revisiting image edits, with the printable PNG
  // as the fallback when the browser's source-photo budget is reached.
@@ -73,6 +85,7 @@ function retainStudioAssets(){
  }
  for(const id of studioTiles.keys())if(!artwork.objects.some(item=>item.id===id))studioTiles.delete(id);
 }
+function studioPhotoKey(item){return item.image+':'+(item.mask||'')+':'+(item.white_tolerance??'')+':'+(item.remove_white??'')}
 function commitStudio(next, nextSelected=selected, {panel=true,remember=true}={}){
  if(remember){
   preserveHistory(studioUndo,artwork);
@@ -87,7 +100,7 @@ function studioChange(item, patch, panel=true){
  const next={...item,...patch};
  if(JSON.stringify(item)===JSON.stringify(next))return;
  const positioned=place(next,item);
- if(!positioned){notice('This change crosses the paper edge or overlaps another layer.',true);renderStudio(true);return}
+ if(!positioned){notice('This change exceeds the workspace or layer size limit, or overlaps another layer.',true);renderStudio(true);return}
  commitStudio({...artwork,objects:artwork.objects.map(obj=>obj.id===item.id?positioned:obj)},item.id,{panel});
 }
 function useStudioHistory(from,to){
@@ -115,7 +128,7 @@ function studioNew(kind,patch={}){
  if(!artwork.objects.length)item.y=boxFor(item).h+10;
  if(studioOptions.prevent)item.y=studioLength()+boxFor(item).h+6;
  const placed=place(item);
- if(!placed)return notice('There is no room for this object. Reduce its size or fit the paper to content.',true);
+ if(!placed)return notice('There is no room for this layer within the workspace and layer size limits.',true);
  commitStudio({...artwork,objects:[...artwork.objects,placed]},item.id);
  return placed;
 }
@@ -145,7 +158,7 @@ function minimumTextHeight(item,text){
   }
   lines++;
  }
- return Math.min(1600,lines*Math.max(item.spacing||0,Math.ceil(item.size*1.24))+inset*2);
+ return Math.min(studioLimits.max_layer_height,lines*Math.max(item.spacing||0,Math.ceil(item.size*1.24))+inset*2);
 }
 function studioTextChange(item,text){
  const patch={text};
@@ -168,6 +181,7 @@ function studioPanel(){
   else if(opts.type&&opts.type!=='textarea')input.type=opts.type;
   if(opts.min!==undefined)input.min=opts.min;
   if(opts.max!==undefined)input.max=opts.max;
+  if(opts.step!==undefined)input.step=opts.step;
   if(opts.length!==undefined)input.maxLength=opts.length;
   if(opts.type==='checkbox'){input.checked=Boolean(item[key]);wrapper.classList.add('check')}
   else input.value=item[key]??opts.default??'';
@@ -223,11 +237,12 @@ function studioPanel(){
   field('White background','opaque',{type:'checkbox'});
  }
  const detail=document.createElement('details');const summary=document.createElement('summary');
- summary.textContent='Exact size and rotation';detail.append(summary);properties.append(detail);
+ summary.textContent='Exact position, size and rotation';detail.append(summary);properties.append(detail);
  const dimensions=document.createElement('div');dimensions.className='field-grid';detail.append(dimensions);
- for(const [label,key,max] of [['Width in dots','w',artwork.width],['Height in dots','h',1600],['Rotation in degrees','rotation',359]]){
-  const control=field(label,key,{type:'number',min:key==='rotation'?0:1,max});
-  if(key==='rotation'&&barcodeTypes.has(item.type))control.step=90;
+ const labels={x:'Horizontal center (dots)',y:'Vertical center (dots)',w:'Width in dots',h:'Height in dots',rotation:'Rotation in degrees'};
+ for(const [key,min,max] of studioGeometryLimits()){
+  const step=key==='x'||key==='y'?.01:key==='rotation'&&barcodeTypes.has(item.type)?90:1;
+  const control=field(labels[key],key,{type:'number',min,max,step});
   dimensions.append(control.parentNode);
  }
  studioObjectWarning();
@@ -263,17 +278,22 @@ function studioLayers(){
   const li=document.createElement('li'),button=document.createElement('button');
   button.type='button';button.textContent=studioLabel(item);
   button.setAttribute('aria-pressed',item.id===selected);
-  button.title=button.textContent;
+  const box=boxFor(item),outside=box.right<=0||box.left>=artwork.width||box.bottom<=0||box.top>=studioLength();
+  button.toggleAttribute('data-off-paper',outside);
+  button.title=button.textContent+(outside?' · Off paper':'');
   button.onclick=()=>{selectStudio(item.id);scrollToObject(item)};
   li.append(button);list.append(li);
  }
  $('#studio-layer-actions').hidden=!activeObject();
 }
 function scrollToObject(item){
+ if(studioClean)toggleStudioPreview();
  const viewport=$('#studio-scroll');
- const sheet=$('#studio-sheet');
- const y=sheet.offsetTop+item.y*studioStage.scaleY();
- if(y<viewport.scrollTop||y>viewport.scrollTop+viewport.clientHeight-70)viewport.scrollTop=Math.max(0,y-100);
+ const paper=$('#studio-paper').getBoundingClientRect(),view=viewport.getBoundingClientRect(),scale=studioStage.scaleY();
+ const x=paper.left-view.left+item.x*scale,y=paper.top-view.top+item.y*scale;
+ if(x<25||x>viewport.clientWidth-25)viewport.scrollLeft+=x-viewport.clientWidth/2;
+ if(y<25||y>viewport.clientHeight-25)viewport.scrollTop+=y-viewport.clientHeight/2;
+ scrollStudioCanvas();
 }
 function studioReorder(direction){
  const items=[...artwork.objects],index=items.findIndex(item=>item.id===selected);
@@ -301,10 +321,16 @@ function studioNode(item){
  const tile=studioTiles.get(item.id);
  if(tile)group.add(new Konva.Image({x,y,width:w,height:h,image:tile,listening:false}));
  else if(item.type==='image'&&item.image){
-  const image=new Image();
   const visual=new Konva.Image({x,y,width:w,height:h,listening:false});
-  image.onload=()=>{if(visual.getLayer())visual.image(image)};
-  image.src='data:image/png;base64,'+item.image;
+  if(item.mask&&!item.transparent)group.add(new Konva.Rect({x,y,width:w,height:h,fill:'white',listening:false}));
+  const preview=studioSources.get(studioPhotoKey(item))?.preview;
+  if(item.mask&&!preview){
+   photoCanvas(item).then(canvas=>{if(visual.getLayer())visual.image(canvas)}).catch(()=>{});
+  }else{
+   const image=new Image();
+   image.onload=()=>{if(visual.getLayer())visual.image(image)};
+   image.src='data:image/png;base64,'+(preview||item.image);
+  }
   group.add(visual);
  }else if(item.type==='text'||item.type==='stamp'||barcodeTypes.has(item.type)){
   const bar=barcodeTypes.has(item.type);
@@ -350,7 +376,7 @@ function studioPointer(event){
  return {x:point.clientX,y:point.clientY};
 }
 function studioGrab(node,pointer){
- const rect=$('#studio-sheet').getBoundingClientRect(),scale=studioStage.scaleY();
+ const rect=$('#studio-paper').getBoundingClientRect(),scale=studioStage.scaleY();
  return {x:(pointer.x-rect.left)/scale-node.x(),y:(pointer.y-rect.top)/scale-node.y()};
 }
 function stopStudioDrag(){
@@ -361,7 +387,7 @@ function stopStudioDrag(){
 }
 function updateStudioDrag(){
  const {node,item,pointer,grab}=studioDrag;
- const rect=$('#studio-sheet').getBoundingClientRect(),scale=studioStage.scaleY();
+ const rect=$('#studio-paper').getBoundingClientRect(),scale=studioStage.scaleY();
  const candidate=place({...item,x:(pointer.x-rect.left)/scale-grab.x,
   y:(pointer.y-rect.top)/scale-grab.y},item,studioOptions.snap);
  if(candidate)studioDrag.lastPosition={x:candidate.x,y:candidate.y};
@@ -393,8 +419,10 @@ function scrollStudioDrag(now){
  const oldTop=viewport.scrollTop,oldLeft=viewport.scrollLeft;
  // Keep the runway ahead of a stationary pointer as the roll grows. It is
  // editing space only. The actual print extends only to the dropped artwork.
- if(vy>0&&artwork.automaticLength)
-  sizeStudio((oldTop+viewport.clientHeight+vy*seconds+90)/studioStage.scaleY());
+ if(vy>0&&artwork.automaticLength){
+  const paper=$('#studio-paper').getBoundingClientRect();
+  sizeStudio((rect.top+viewport.clientHeight-paper.top+vy*seconds+90)/studioStage.scaleY());
+ }
  viewport.scrollBy(vx*seconds,vy*seconds);
  if(viewport.scrollTop!==oldTop||viewport.scrollLeft!==oldLeft){
   scrollStudioCanvas();
@@ -406,12 +434,12 @@ function finishStudioTransform(node,id){
  const old=artwork.objects.find(item=>item.id===id);
  if(!old)return;
  const matrix=barcodeTypes.has(old.type)&&!linearTypes.has(old.type);
- const width=limit(Math.round(old.w*Math.abs(node.scaleX())),1,artwork.width);
- const height=matrix?width:limit(Math.round(old.h*Math.abs(node.scaleY())),1,1600);
+ const width=Math.max(1,Math.round(old.w*Math.abs(node.scaleX())));
+ const height=matrix?width:Math.max(1,Math.round(old.h*Math.abs(node.scaleY())));
  let angle=Math.round(node.rotation());
  if(barcodeTypes.has(old.type))angle=Math.round(angle/90)*90;
  const result=place({...old,x:node.x(),y:node.y(),w:width,h:height,rotation:(angle%360+360)%360},old,studioOptions.snap);
- if(!result){renderStudio(true);return notice('Move or resize within the paper and the current overlap setting.',true)}
+ if(!result){renderStudio(true);return notice('This change exceeds the workspace or layer size limit, or overlaps another layer.',true)}
  if(JSON.stringify(old)===JSON.stringify(result)){renderStudio(false);return}
  commitStudio({...artwork,objects:artwork.objects.map(item=>item.id===id?result:item)},id);
 }
@@ -435,13 +463,12 @@ function drawStudioGuides(node){
 }
 function scrollStudioCanvas(){
  if(!studioStage||studioClean)return;
- const viewport=$('#studio-scroll'),sheet=$('#studio-sheet');
- const offset=limit(viewport.getBoundingClientRect().top+viewport.clientTop-sheet.getBoundingClientRect().top,
-  0,Math.max(0,sheet.clientHeight-studioStage.height()));
- if(studioStage.y()!==-offset){
-  $('#studio-stage').style.top=offset+'px';
-  studioStage.y(-offset);
- }
+ const viewport=$('#studio-scroll'),sheet=$('#studio-sheet'),paper=$('#studio-paper'),stage=$('#studio-stage');
+ const view=viewport.getBoundingClientRect(),workspace=sheet.getBoundingClientRect();
+ const x=limit(view.left+viewport.clientLeft-workspace.left,0,Math.max(0,sheet.clientWidth-studioStage.width()));
+ const y=limit(view.top+viewport.clientTop-workspace.top,0,Math.max(0,sheet.clientHeight-studioStage.height()));
+ stage.style.left=x+'px';stage.style.top=y+'px';
+ studioStage.position({x:paper.offsetLeft-x,y:paper.offsetTop-y});
 }
 function paperStatus(length){
  const max=studioLimits.max_height_dots;
@@ -455,30 +482,42 @@ function sizeStudio(requestedHeight=0){
  if(!studioStage)return;
  const viewport=$('#studio-scroll');
  if(!viewport.clientWidth)return;
- const base=Math.min(1.35,(viewport.offsetWidth-44)/artwork.width);
+ const base=Math.min(1.35,(viewport.clientWidth-72)/artwork.width);
  const scale=Math.max(.25,base*studioOptions.zoom);
- const bottom=studioDrag?Math.ceil(boxFor({...studioDrag.item,...studioDrag.lastPosition}).bottom-.501):0;
- const printLength=Math.max(studioLength(),bottom);
- const paper=artwork.automaticLength
-  ?Math.min(studioLimits.max_height_dots,Math.max(studioStartingPaper,printLength+94,requestedHeight,studioDrag?.runway||0))
-  :artwork.length;
- if(studioDrag)studioDrag.runway=paper;
- const viewportWidth=Math.round(artwork.width*scale);
- const sheetHeight=Math.ceil(paper*scale);
- const sheet=$('#studio-sheet');
- sheet.style.width=viewportWidth+'px';
- sheet.style.height=sheetHeight+'px';
- const drawingHeight=Math.min(viewport.clientHeight,sheetHeight);
- if(studioStage.width()!==viewportWidth||studioStage.height()!==drawingHeight){
-  studioStage.size({width:viewportWidth,height:drawingHeight});
+ const moving=studioDrag&&{...studioDrag.item,...studioDrag.lastPosition};
+ const items=moving?artwork.objects.map(item=>item.id===moving.id?moving:item):artwork.objects;
+ const printLength=artwork.automaticLength?Math.max(artwork.length,studioContentLength(items),items.length?1:0):artwork.length;
+ const paperWidth=Math.round(artwork.width*scale);
+ $('#studio-thermal').style.width=paperWidth+'px';
+ paperStatus(printLength);
+ if(studioClean)return;
+
+ // Paper and workspace share dot coordinates. Only a viewport-sized portion
+ // of the workspace has a canvas, even when layers sit far off the paper.
+ const boxes=items.map(boxFor);
+ const left=Math.floor(Math.min(0,...boxes.map(box=>box.left))*scale)-36;
+ const top=Math.floor(Math.min(0,...boxes.map(box=>box.top))*scale)-36;
+ const right=Math.ceil(Math.max(artwork.width,...boxes.map(box=>box.right))*scale)+36;
+ const runway=Math.min(studioLimits.max_height_dots,Math.max(requestedHeight,studioDrag?.runway||0));
+ if(studioDrag)studioDrag.runway=runway;
+ const bottom=Math.ceil(Math.max(studioStartingPaper,printLength,runway,...boxes.map(box=>box.bottom))*scale)+90;
+ const sheet=$('#studio-sheet'),paper=$('#studio-paper');
+ const before=studioView&&paper.getBoundingClientRect();
+ const width=Math.max(viewport.clientWidth,right-left),height=Math.max(viewport.clientHeight,bottom-top);
+ const originX=Math.round(-left+(width-(right-left))/2),originY=-top;
+ sheet.style.width=width+'px';sheet.style.height=height+'px';
+ paper.style.left=originX+'px';paper.style.top=originY+'px';paper.style.width=paperWidth+'px';
+ paper.style.height=Math.ceil((printLength||studioStartingPaper)*scale)+'px';
+ if(before){
+  const after=paper.getBoundingClientRect();
+  viewport.scrollBy(after.left-before.left,after.top-before.top);
  }
+ studioView=true;
+ if(studioStage.width()!==viewport.clientWidth||studioStage.height()!==viewport.clientHeight)
+  studioStage.size({width:viewport.clientWidth,height:viewport.clientHeight});
  if(studioStage.scaleY()!==scale)studioStage.scale({x:scale,y:scale});
  scrollStudioCanvas();
- $('#studio-thermal').style.width=viewportWidth+'px';
- const end=$('#studio-paper-end');
- end.hidden=printLength===0||paper<=printLength;
- end.style.top=Math.ceil(printLength*scale)+'px';
- paperStatus(printLength);
+ $('#studio-paper-end').hidden=printLength===0;
 }
 function renderStudio(panel=true){
  if(!studioStage)return;
@@ -562,12 +601,21 @@ function toggleStudioPreview(){
  studioClean=!studioClean;
  $('#studio-clean').setAttribute('aria-pressed',studioClean);
  $('#studio-clean').textContent=studioClean?'Edit artwork':'Thermal preview';
- const viewport=$('#studio-scroll'),previousTop=viewport.scrollTop;
- $('#studio-sheet').hidden=studioClean;
- $('#studio-thermal').hidden=!studioClean;
+ const viewport=$('#studio-scroll');
+ if(studioClean){
+  studioEditScroll={left:viewport.scrollLeft,top:viewport.scrollTop};
+  const paperY=$('#studio-paper').offsetTop;
+  $('#studio-sheet').hidden=true;
+  $('#studio-thermal').hidden=false;
+  viewport.scrollTop=Math.max(0,studioEditScroll.top-paperY);
+ }else{
+  $('#studio-sheet').hidden=false;
+  $('#studio-thermal').hidden=true;
+  studioView=false;
+ }
  $('#studio-empty').hidden=Boolean(artwork.objects.length)||studioClean;
- viewport.scrollTop=previousTop;
  sizeStudio();
+ if(!studioClean){viewport.scrollTo(studioEditScroll);scrollStudioCanvas()}
  if(studioClean&&previewAt!==studioEpoch&&!studioRequest){
   clearTimeout(studioRenderTimer);previewStudio(studioEpoch);
  }
@@ -580,19 +628,24 @@ function editStudioPhoto(file,id){
  if(!item&&artwork.objects.filter(obj=>obj.type==='image'&&!obj.logo).length>=Number(settings.max_images_per_receipt)){
   return notice('The station has reached its photo limit for this receipt.',true);
  }
- const stored=studioSources.get(item?.image);
- const row={...(stored||{}),image:item?.image,mask:item?.mask,fullWidth:true};
+ const stored=item&&studioSources.get(studioPhotoKey(item));
+ const row={...stored,...(item&&photoFields(item)),fullWidth:stored?.fullWidth??true};
  insertingPhoto=true;
  openImageEditor(row,file,result=>{
   const ratio=Math.min(1,(artwork.width*.68)/result.width,220/result.height);
   const w=Math.max(1,Math.round(result.width*ratio)),h=Math.max(1,Math.round(result.height*ratio));
-  const photo={image:result.image,mask:result.mask,transparent:item?.transparent??Boolean(result.mask)};
+  const photo={...photoFields(result),transparent:result.remove_white||(item?.transparent??Boolean(result.mask))};
+  const key=studioPhotoKey(photo);
   if(id){
    const live=artwork.objects.find(obj=>obj.id===id);
-   if(live){studioSources.set(result.image,result);studioChange(live,photo)}
+   if(live){
+    studioSources.set(key,result);studioTiles.delete(id);
+    studioChange(live,{...photo,white_tolerance:result.white_tolerance,remove_white:result.remove_white});
+   }
   }else{
+   studioSources.set(key,result);
    const added=studioNew('image',{...photo,w,h});
-   if(added){studioSources.set(result.image,result);retainStudioAssets();scrollToObject(added)}
+   if(added)scrollToObject(added);else studioSources.delete(key);
   }
  }).finally(()=>{insertingPhoto=false});
 }
@@ -603,38 +656,39 @@ function checkedDesign(doc){
   typeof doc.title!=='string'||doc.title.length>64||!Number.isFinite(doc.length)||doc.length<0||doc.length>studioLimits.max_height_dots||
   (doc.automaticLength!==undefined&&typeof doc.automaticLength!=='boolean'))
   throw Error('This is not a supported Meme Studio design.');
- const factor=Math.min(1,printableWidth()/doc.width);
  const ids=new Set();
- const result={version:1,width:printableWidth(),title:doc.title,length:Math.round(doc.length*factor),
+ const result={version:1,width:printableWidth(),title:doc.title,length:Math.round(doc.length),
   automaticLength:doc.automaticLength!==false,objects:[]};
  for(const source of doc.objects){
   if(!source||!Object.hasOwn(studioTypes,source.type)||!(/^[A-Za-z0-9_-]{1,40}$/).test(source.id)||ids.has(source.id))
    throw Error('Invalid object in the template.');
   ids.add(source.id);
   const item={id:source.id,type:source.type};
-  for(const [key,min,max] of [['x',0,doc.width],['y',0,studioLimits.max_height_dots],['w',1,doc.width],['h',1,1600],['rotation',0,359]]){
+  for(const [key,min,max] of studioGeometryLimits()){
    if(typeof source[key]!=='number'||!Number.isFinite(source[key])||source[key]<min||source[key]>max)
     throw Error('A layer has invalid position or size.');
-   item[key]=key==='rotation'?Math.round(source[key]):key==='x'||key==='y'?source[key]*factor:Math.max(1,Math.round(source[key]*factor));
+   item[key]=key==='x'||key==='y'?Math.round(source[key]*100)/100:Math.round(source[key]);
   }
   for(const key of ['size','spacing','module','aztec_ecc','weight'])if(Number.isInteger(source[key]))item[key]=source[key];
-  for(const key of ['bold','underline','inverse','opaque','filled','hri','transparent','logo','glyph_rotate'])if(typeof source[key]==='boolean')item[key]=source[key];
+  for(const key of ['bold','underline','inverse','opaque','filled','hri','transparent','logo','glyph_rotate','remove_white'])if(typeof source[key]==='boolean')item[key]=source[key];
   for(const [key,allowed] of [['font',['sans','mono','serif']],['align',['left','center','right']],['ecc',['L','M','Q','H']]])
    if(allowed.includes(source[key]))item[key]=source[key];
   if(typeof source.text==='string'&&source.text.length<=2953)item.text=source.text;
-  for(const key of ['image','mask']){
+  for(const [key,cap] of [['image',131072],['mask',Math.floor((3*512*1024+16*1024)*4/3)]]){
    const value=source[key];
    if(value===undefined||value==='')continue;
-   if(typeof value!=='string'||value.length>131072||!/^[A-Za-z0-9+/]+={0,2}$/.test(value))throw Error('Invalid embedded PNG.');
+   if(typeof value!=='string'||value.length>cap||!/^[A-Za-z0-9+/]+={0,2}$/.test(value))throw Error('Invalid embedded PNG.');
    item[key]=value;
   }
-  const box=boxFor(item);
-  const paperEnd=result.automaticLength?studioLimits.max_height_dots:result.length;
-  if(box.w*2>result.width+.51||box.h*2>paperEnd+.51)throw Error('A layer is too big for the current paper.');
-  item.x=limit(item.x,box.w,result.width-box.w);
-  item.y=limit(item.y,box.h,paperEnd-box.h);
+  if(source.white_tolerance!==undefined){
+   if(!item.mask||!Number.isInteger(source.white_tolerance)||source.white_tolerance<0||source.white_tolerance>64)
+    throw Error('Invalid photo background settings.');
+   item.white_tolerance=source.white_tolerance;
+  }
   result.objects.push(item);
  }
+ if(result.objects.reduce((sum,item)=>sum+item.w*item.h,0)>studioLimits.max_layer_pixels)
+  throw Error('This design has too many large layers.');
  return result;
 }
 function loadStudioDesign(design){
@@ -662,7 +716,8 @@ function previewPositionTouch(){
    for(const node of studioNodes.values())if(node.isDragging())node.stopDrag();
    pinch={distance:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),zoom:studioOptions.zoom};
   }else if(a&&e.target===studioStage){
-   pan={y:a.clientY,scroll:$('#studio-scroll').scrollTop};
+   const viewport=$('#studio-scroll');
+   pan={x:a.clientX,y:a.clientY,left:viewport.scrollLeft,top:viewport.scrollTop};
   }
  });
  studioStage.on('touchmove',e=>{
@@ -670,7 +725,7 @@ function previewPositionTouch(){
   if(pinch&&b){
    const zoom=pinch.zoom*Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)/pinch.distance;
    studioOptions.zoom=limit(zoom,.6,1.6);sizeStudio();
-  }else if(pan&&a)$('#studio-scroll').scrollTop=pan.scroll+pan.y-a.clientY;
+  }else if(pan&&a)$('#studio-scroll').scrollTo(pan.left+pan.x-a.clientX,pan.top+pan.y-a.clientY);
  });
  studioStage.on('touchend touchcancel',()=>{pinch=null;pan=null});
 }
@@ -709,10 +764,12 @@ function initStudio(){
  $('#studio-length').onchange=e=>{
   const input=e.target;
   if(!input.checkValidity()){input.reportValidity();return}
-  const requested=Math.min(studioLimits.max_height_dots,paperDots(Number(input.value)));
-  const content=studioContentLength();
-  if(requested<content&&requested!==0)notice('Artwork fills '+paperMm(content)+' mm. Move layers up to shorten it.');
-  const length=artwork.automaticLength&&requested===0?0:Math.max(content,requested||content||studioStartingPaper);
+  const mm=Number(input.value),max=studioLimits.max_height_dots;
+  if(mm===paperMm(studioLength())&&mm!==0){input.value=mm;return}
+  const requested=mm===paperMm(max)?max:paperDots(mm);
+  if(artwork.automaticLength&&mm&&requested<studioContentLength())
+   notice('Artwork fills '+paperMm(studioContentLength())+' mm with automatic paper length enabled.');
+  const length=artwork.automaticLength?requested:requested||studioStartingPaper;
   if(length!==artwork.length)commitStudio({...artwork,length});else input.value=paperMm(studioLength());
  };
  $('#studio-auto-length').onchange=e=>{

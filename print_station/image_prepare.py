@@ -1,14 +1,15 @@
 """Bounded Pillow image editing and thermal preview."""
 import base64
 import io
-from PIL import Image, ImageEnhance, ImageOps
-from graphics import HEAD_WIDTH, MAX_HEIGHT, MAX_PNG, composite_white, thermal_preview
+from PIL import Image, ImageChops, ImageEnhance, ImageOps
+from graphics import HEAD_WIDTH, MAX_HEIGHT, MAX_MASK_PNG, MAX_PNG, composite_white, thermal_preview
 
 MAX_UPLOAD = 12 * 1024 * 1024
 MAX_PIXELS = 32_000_000
 MAX_PRINT_HEIGHT = MAX_HEIGHT
 FORMATS = {"PNG", "JPEG", "WEBP", "BMP", "GIF", "TIFF"}
 BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+MAX_WHITE_TOLERANCE = 64
 
 
 def number(data, name, default, minimum, maximum):
@@ -58,6 +59,31 @@ def transform(source, options, width):
     return source.resize((max(1, round(cw * scale)), max(1, round(ch * scale))), Image.Resampling.LANCZOS)
 
 
+def photo_channels(source, packed, remove_white, tolerance, preserve_alpha):
+    if packed:
+        gray, original_alpha, distance = source.split()
+    elif remove_white or preserve_alpha:
+        rgba = source.convert("RGBA")
+        red, green, blue, original_alpha = rgba.split()
+        gray = ImageOps.grayscale(rgba)
+        if remove_white:
+            distance = ImageOps.invert(ImageChops.darker(ImageChops.darker(red, green), blue))
+            distance = distance.point(lambda value: min(value, MAX_WHITE_TOLERANCE + 1))
+    else:
+        return composite_white(source), None, None
+
+    alpha = original_alpha
+    if remove_white:
+        alpha = ImageChops.multiply(alpha, distance.point(lambda value: 255 if value > tolerance else 0))
+    if packed or remove_white:
+        # Retain the original alpha and white levels so a saved image can
+        # change tolerance or restore its background without the upload.
+        mask = Image.merge("RGB", (alpha, original_alpha, distance))
+    else:
+        mask = alpha if alpha.getextrema()[0] < 255 else None
+    return gray, alpha, mask
+
+
 def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="modern"):
     if type(width) is not int or not 1 <= width <= HEAD_WIDTH:
         raise ValueError("Invalid printable width")
@@ -68,6 +94,9 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
     options = {} if options is None else options
     if not isinstance(options, dict):
         raise ValueError("Invalid image adjustments")
+    packed = options.get("packed_source") is True
+    remove_white = choice(options, "remove_white", False, (False, True))
+    tolerance = round(number(options, "white_tolerance", 0, 0, MAX_WHITE_TOLERANCE))
     try:
         with Image.open(io.BytesIO(raw)) as image:
             if image.width * image.height > MAX_PIXELS:
@@ -76,20 +105,22 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
                 raise ValueError("Unsupported image type")
             source_width, source_height = image.size
             original = ImageOps.exif_transpose(image)
+            if packed and (image.format != "PNG" or original.mode not in ("RGB", "RGBA") or
+                           image.width > HEAD_WIDTH or image.height > MAX_HEIGHT):
+                raise ValueError("Invalid saved photo source")
             proxy = None
             if options.get("source_proxy") is True:
                 small = original.copy()
                 small.thumbnail((700, 450), Image.Resampling.LANCZOS)
                 proxy = io.BytesIO()
                 small.convert("RGB").save(proxy, format="JPEG", quality=85)
+            # Preserve PNG color-key and palette transparency through resampling.
+            if packed:
+                original = original.convert("RGB")
+            elif (original.mode == "P" or "transparency" in original.info) and (remove_white or options.get("alpha") is True):
+                original = original.convert("RGBA")
             source = transform(original, options, width)
-            gray = composite_white(source)
-            mask = None
-            if options.get("alpha") is True and ("A" in source.getbands() or "transparency" in source.info):
-                alpha = source.convert("RGBA").getchannel("A")
-                if alpha.getextrema()[0] < 128:
-                    mask = io.BytesIO()
-                    alpha.point(lambda value: 255 if value >= 128 else 0, "1").save(mask, format="PNG", optimize=True)
+            gray, alpha, mask = photo_channels(source, packed, remove_white, tolerance, options.get("alpha") is True)
         if not options or options.get("auto_contrast") is True:
             gray = ImageOps.autocontrast(gray, cutoff=1)
         gray = ImageEnhance.Brightness(gray).enhance(number(options, "brightness", 1, .1, 2))
@@ -116,8 +147,19 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
         if len(png) > MAX_PNG:
             raise ValueError("Image cannot be compressed for receipt")
         preview = io.BytesIO()
-        thermal_preview(bitmap, mode).save(preview, format="PNG", optimize=True)
-        return {**({"mask": base64.b64encode(mask.getvalue()).decode("ascii")} if mask else {}),
+        if mask is None:
+            thermal_preview(bitmap, mode).save(preview, format="PNG", optimize=True)
+            mask_data = {}
+        else:
+            encoded = io.BytesIO()
+            mask.save(encoded, format="PNG", optimize=True)
+            if encoded.tell() > MAX_MASK_PNG:
+                raise ValueError("Image transparency exceeds its storage limit")
+            Image.merge("LA", (bitmap.convert("L"), alpha)).save(preview, format="PNG", optimize=True)
+            mask_data = {"mask": base64.b64encode(encoded.getvalue()).decode("ascii")}
+            if mask.mode == "RGB":
+                mask_data.update(remove_white=bool(remove_white), white_tolerance=tolerance)
+        return {**mask_data,
                 **({"source_preview": base64.b64encode(proxy.getvalue()).decode("ascii")} if proxy else {}),
                 "image": base64.b64encode(png).decode("ascii"),
                 "preview": base64.b64encode(preview.getvalue()).decode("ascii"),

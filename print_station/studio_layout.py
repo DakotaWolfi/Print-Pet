@@ -15,6 +15,9 @@ VERSION = 1
 MAX_OBJECTS = 82  # conversion of 25 blocks can add headings and multiple cells
 MAX_PIXELS = 3_000_000
 MAX_HEIGHT = 12_000  # document limit, in printer dots
+MAX_LAYER_WIDTH = 4096
+MAX_LAYER_HEIGHT = 6000
+WORKSPACE_OVERHANG = 4096
 LINEAR = {"code128", "ean13"}
 TEXT = {"text", "stamp"}
 SHAPES = receipt.SHAPES | {"rectangle", "ellipse"}
@@ -27,18 +30,20 @@ def png(image):
     return base64.b64encode(out.getvalue()).decode("ascii")
 
 
-def fit_position(item, width, max_height=MAX_HEIGHT):
-    """Paint objects about their centre; calculate bounds in printer dots."""
+def bounds(item):
+    """Integer pixel bounds of an object about its centre, before clipping."""
     angle = math.radians(item["rotation"])
     w, h = item["w"], item["h"]
     half_w = (w * abs(math.cos(angle)) + h * abs(math.sin(angle))) / 2
     half_h = (w * abs(math.sin(angle)) + h * abs(math.cos(angle))) / 2
     left, top = item["x"] - half_w, item["y"] - half_h
     right, bottom = item["x"] + half_w, item["y"] + half_h
-    if left < -.501 or top < -.501 or right > width + .501 or bottom > max_height + .501:
-        raise ValueError("An object extends outside the printable area")
-    return (max(0, math.floor(left + .501)), max(0, math.floor(top + .501)),
-            min(width, math.ceil(right - .501)), min(max_height, math.ceil(bottom - .501)))
+    return (math.floor(left + .501), math.floor(top + .501), math.ceil(right - .501), math.ceil(bottom - .501))
+
+
+def clip_box(box, width, height):
+    left, top, right, bottom = box
+    return max(left, 0), max(top, 0), min(right, width), min(bottom, height)
 
 
 def string(entry, key, maximum, default=""):
@@ -49,7 +54,7 @@ def string(entry, key, maximum, default=""):
     return value
 
 
-def validate_item(entry, width):
+def validate_item(entry):
     if not isinstance(entry, dict):
         raise ValueError("Invalid design object")
     typ = receipt.choice(entry, "type", None, TYPES)
@@ -57,8 +62,9 @@ def validate_item(entry, width):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", ident):
         raise ValueError("Invalid object ID")
     item = {"id": ident, "type": typ}
-    for key, low, high in (("x", 0, width), ("y", 0, MAX_HEIGHT),
-                           ("w", 1, width), ("h", 1, 1600), ("rotation", -360, 360)):
+    for key, low, high in (("x", -WORKSPACE_OVERHANG, graphics.HEAD_WIDTH + WORKSPACE_OVERHANG),
+                           ("y", -WORKSPACE_OVERHANG, MAX_HEIGHT + WORKSPACE_OVERHANG),
+                           ("w", 1, MAX_LAYER_WIDTH), ("h", 1, MAX_LAYER_HEIGHT), ("rotation", -360, 360)):
         value = entry.get(key, 0)
         if type(value) not in (int, float) or not low <= value <= high:
             raise ValueError(f"Invalid object {key}")
@@ -85,9 +91,8 @@ def validate_item(entry, width):
         item.update(weight=receipt.integer(entry, "weight", 3, 1, 18),
                     filled=receipt.boolean(entry, "filled"), opaque=receipt.boolean(entry, "opaque"))
     else:
-        item.update(image=string(entry, "image", graphics.MAX_PNG * 4 // 3),
-                    mask=string(entry, "mask", graphics.MAX_PNG * 4 // 3),
-                    transparent=receipt.boolean(entry, "transparent"),
+        item.update(receipt.clean_photo(entry))
+        item.update(transparent=receipt.boolean(entry, "transparent"),
                     logo=receipt.boolean(entry, "logo"))
     return item
 
@@ -107,7 +112,7 @@ def validate(document, conf):
     result = {"version": VERSION, "width": width, "title": string(document, "title", 64, "Meme Studio"),
               "length": receipt.integer(document, "length", 0, 0, MAX_HEIGHT),
               "automaticLength": automatic,
-              "objects": [validate_item(item, width) for item in objects]}
+              "objects": [validate_item(item) for item in objects]}
     items = result["objects"]
     if len({item["id"] for item in items}) != len(items):
         raise ValueError("Duplicate object ID")
@@ -206,13 +211,15 @@ def tile(item):
         return barcode_bitmap(item), None
     if typ == "image":
         decoded = graphics.decode_png(item["image"], graphics.HEAD_WIDTH)
-        mask = graphics.decode_png(item["mask"], graphics.HEAD_WIDTH) if item["mask"] else None
-        if mask is not None and mask.size != decoded.size:
-            raise ValueError("Image transparency must match the photo")
+        mask = graphics.photo_mask(item["mask"], decoded.size) if item.get("mask") else None
         target = (w, h)
         picture = decoded.resize(target, Image.Resampling.NEAREST).convert("RGBA")
-        if mask is not None and item["transparent"]:
-            picture.putalpha(mask.resize(target, Image.Resampling.NEAREST).convert("L"))
+        if mask is not None:
+            picture.putalpha(graphics.photo_alpha(mask).resize(target, Image.Resampling.NEAREST))
+            if not item["transparent"]:
+                white = Image.new("RGBA", target, "white")
+                white.alpha_composite(picture)
+                picture = white
         return picture, None
     image = Image.new("RGBA", (w, h), "white" if item["opaque"] else (0, 0, 0, 0))
     if typ in TEXT:
@@ -236,6 +243,19 @@ def intersects(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def paste_clipped(sheet, layer, item, box):
+    left, top, right, bottom = box
+    angle = math.radians(item["rotation"])
+    c, s = math.cos(angle), math.sin(angle)
+    x, y = left - item["x"], top - item["y"]
+    # Map the printable rectangle back to the source. This avoids allocating
+    # a potentially huge expanded rotated bitmap for a long, narrow layer.
+    part = layer.transform((right-left, bottom-top), Image.Transform.AFFINE,
+                           (c, s, c*x + s*y + layer.width/2, -s, c, -s*x + c*y + layer.height/2),
+                           resample=Image.Resampling.NEAREST)
+    sheet.paste(part.convert("L"), (left, top), part.getchannel("A"))
+
+
 def strips(bitmap):
     for y in range(0, bitmap.height, graphics.MAX_HEIGHT):
         yield bitmap.crop((0, y, bitmap.width, min(y + graphics.MAX_HEIGHT, bitmap.height)))
@@ -254,15 +274,20 @@ def compose(document, conf, *, preview=False):
     minimum = design["length"]
     if not design["automaticLength"] and not minimum:
         raise ValueError("Set a paper length for a fixed sheet")
-    limit = MAX_HEIGHT if design["automaticLength"] else minimum
-    boxes = [fit_position(item, width, limit) for item in objects]
-    length = max(minimum, max(box[3] for box in boxes), 1)
+    boxes = [bounds(item) for item in objects]
+    content = max((min(box[3], MAX_HEIGHT) for box in boxes
+                   if box[0] < width and box[2] > 0), default=0)
+    length = max(minimum, content, 1) if design["automaticLength"] else minimum
+    clipped = [clip_box(box, width, length) for box in boxes]
     # Studio layers are monochrome with transparency. Blend directly onto
     # luminance so a long roll needs one byte per dot instead of four.
     sheet = Image.new("L", (width, length), 255)
     warnings, tiles, capacities = {}, {}, {}
-    for item, box in zip(objects, boxes):
+    for item, box in zip(objects, clipped):
         ident = item["id"]
+        visible = box[0] < box[2] and box[1] < box[3]
+        if not preview and not visible:
+            continue
         if preview and item["type"] == "qr":
             capacities[ident] = receipt.qr_capacity(min(item["w"],item["h"]), item["module"], item["ecc"])
         try:
@@ -276,11 +301,8 @@ def compose(document, conf, *, preview=False):
             tiles[ident] = png(layer)
         if warning:
             warnings[ident] = warning
-        angle = item["rotation"]
-        rotated = layer.rotate(-angle, expand=True, resample=Image.Resampling.NEAREST) if angle else layer
-        sheet.paste(rotated.convert("L"),
-                    (round(item["x"] - rotated.width / 2), round(item["y"] - rotated.height / 2)),
-                    rotated.getchannel("A"))
+        if visible:
+            paste_clipped(sheet, layer, item, box)
     bitmap = sheet.point(lambda value: 255 if value >= 128 else 0, "1")
     if bitmap.histogram()[0] > receipt.MAX_BLACK_DOTS:
         raise ValueError("This design has too much solid black for a single receipt")
@@ -291,11 +313,15 @@ def compose(document, conf, *, preview=False):
     safe = Image.new("1", bitmap.size, 1)
     for y, part in enumerate(strips(bitmap)):
         safe.paste(graphics.thermal_preview(part, conf["graphics_mode"]), (0, y * graphics.MAX_HEIGHT))
-    for index, (item, box) in enumerate(zip(objects, boxes)):
+    for index, (item, box) in enumerate(zip(objects, clipped)):
         if item["type"] not in receipt.BARCODES or item["id"] in warnings:
             continue
         ident = item["id"]
-        if any(intersects(box, later) for later in boxes[index + 1:]):
+        if box != boxes[index]:
+            warnings[ident] = "This code or its quiet area crosses the paper edge. It may not scan."
+            continue
+        if any(later[0] < later[2] and later[1] < later[3] and intersects(box, later)
+               for later in clipped[index + 1:]):
             warnings[ident] = "A higher layer overlaps this code or its quiet area. It may not scan."
         if not receipt.symbol_reads(safe.crop(box), item):
             warnings[ident] = ("Could not verify this code in the final thermal image. "
@@ -336,7 +362,8 @@ def convert(payload, conf, logo=None):
             put("separator", width, 30, weight=2)
         elif kind == "image":
             picture = graphics.decode_png(item["image"], width)
-            put("image", picture.width, picture.height, alignment, image=item["image"])
+            put("image", picture.width, picture.height, alignment, **receipt.clean_photo(item),
+                transparent=bool(item.get("mask")))
         elif kind in receipt.BARCODES:
             ink = receipt.raster_symbol(item, width, min(640, width), max_height=item["height"] if kind in LINEAR else None)
             w, h = ink.size
@@ -390,5 +417,7 @@ def convert(payload, conf, logo=None):
     design = validate({"version": VERSION, "width": width, "title": payload["title"][:64],
                        "length": y, "objects": objects}, conf)
     for item in design["objects"]:
-        fit_position(item, width)
+        box = bounds(item)
+        if box != clip_box(box, width, MAX_HEIGHT):
+            raise ValueError("A converted object extends outside the printable area")
     return design

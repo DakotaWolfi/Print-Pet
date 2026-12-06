@@ -10,6 +10,7 @@ HEAD_WIDTH = 512
 DPI = 180
 MAX_HEIGHT = 1024
 MAX_PNG = 96 * 1024
+MAX_MASK_PNG = 3 * HEAD_WIDTH * MAX_HEIGHT + 16 * 1024
 ALIGNMENTS = {"left": 0, "center": 1, "right": 2}
 REALTIME_PREFIX = re.compile(rb"\x10(?=[\x04\x05\x14]|$)")
 PRINT_BUFFER = b"\x1d(L\x02\x0002"
@@ -78,20 +79,42 @@ def composite_white(image):
     return ImageOps.grayscale(white.convert("RGB"))
 
 
-def decode_png(encoded, max_width):
-    if not isinstance(encoded, str) or len(encoded) > MAX_PNG * 4 // 3:
-        raise ValueError("Image exceeds 96 KiB")
+def load_png(encoded, max_width, byte_limit=MAX_PNG):
+    if not isinstance(encoded, str) or len(encoded) > byte_limit * 4 // 3:
+        raise ValueError("Image exceeds its storage limit")
     try:
         binary = base64.b64decode(encoded, validate=True)
         with Image.open(io.BytesIO(binary)) as image:
             if image.format != "PNG" or not 1 <= image.width <= max_width or not 1 <= image.height <= MAX_HEIGHT:
                 raise ValueError("Image is outside the printable dimensions")
-            if image.mode == "1":
-                return image.copy()
-            return composite_white(image).point(lambda value: 255 if value >= 150 else 0, "1")
+            return image.copy()
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise ValueError(f"Invalid receipt PNG (maximum {max_width} × {MAX_HEIGHT} dots)") from exc
 
+
+def decode_png(encoded, max_width):
+    image = load_png(encoded, max_width)
+    return image if image.mode == "1" else composite_white(image).point(lambda value: 255 if value >= 150 else 0, "1")
+
+
+def photo_mask(encoded, size):
+    mask = load_png(encoded, size[0], MAX_MASK_PNG)
+    if mask.size != size or mask.mode not in ("1", "L", "RGB"):
+        raise ValueError("Image transparency must match the photo")
+    # The red channel of an editable mask is the effective alpha. Green
+    # keeps the original alpha and blue keeps the distance from white.
+    return mask
+
+
+def photo_alpha(mask):
+    return mask.getchannel("R") if mask.mode == "RGB" else mask.convert("L")
+
+
+def photo_on_paper(bitmap, mask):
+    if mask is None:
+        return bitmap
+    gray = Image.composite(bitmap.convert("L"), Image.new("L", bitmap.size, 255), photo_alpha(mask))
+    return gray.point(lambda value: 255 if value >= 128 else 0, "1")
 
 
 def fit_saved_png(encoded, max_width):

@@ -68,7 +68,8 @@ function makeRow(item={type:'text'}) {
  const type = row.querySelector('[data-item=type]');
  type.value = item.type;
  row.querySelectorAll('[data-cell]').forEach((field,index)=>field.value=item.cells?.[index]||'');
- row.image = typeof item.image === 'string' && item.image.length <= 131072 ? item.image : '';
+ const savedPhoto=typeof item.image==='string'&&item.image.length<=131072?item:{};
+ Object.assign(row,photoFields(savedPhoto));
  row.fullWidth = item.full_width === true;
  row.resizeToFit = Boolean(row.image);
  function updateFields(initial={}) {
@@ -124,6 +125,15 @@ function updateRowImage(row) {
  const image = row.querySelector('.item-preview');
  image.hidden = !row.image;
  if (row.image) image.src = 'data:image/png;base64,'+(row.preview||row.image);
+ if(row.mask&&!row.preview&&!row.loadingPhoto){
+  const key=row.image+row.mask;
+  row.loadingPhoto=key;
+  photoCanvas(row).then(canvas=>{
+   if(row.image+row.mask!==key||row.preview)return;
+   row.preview=canvas.toDataURL('image/png').split(',')[1];
+   updateRowImage(row);
+  }).catch(()=>{}).finally(()=>{if(row.loadingPhoto===key)row.loadingPhoto=null});
+ }
  drawCustom();
 }
 
@@ -142,7 +152,7 @@ function customData() {
    block.cells=[...row.querySelectorAll('[data-cell]')].map(field=>field.value);
    if(!block.cells[2])block.cells.pop();
   }
-  if(block.type==='image')Object.assign(block,{image:row.image,full_width:row.fullWidth,resize_to_fit:row.resizeToFit});
+  if(block.type==='image')Object.assign(block,photoFields(row),{full_width:row.fullWidth,resize_to_fit:row.resizeToFit});
   return block;
  });
  return d;
@@ -150,7 +160,7 @@ function customData() {
 
 const imageDefaults={rotation:0,flip_x:false,flip_y:false,left:0,top:0,right:1,bottom:1,
  zoom:1,x:.5,y:.5,brightness:1,contrast:1,gamma:.75,threshold:128,dither:'diffusion',
- invert:false,auto_contrast:true,fit:'original',fill_height:320,align:'center'};
+ invert:false,auto_contrast:true,fit:'original',fill_height:320,align:'center',remove_white:false,white_tolerance:0};
 
 let editing=null;
 let liveTimer;
@@ -160,13 +170,17 @@ function blobFromPng(encoded) {
  return new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'});
 }
 
-async function imageSource(row) {
- if(row.source)return row.source;
- if(!row.image)return null;
- const original=blobFromPng(row.image);
- if(!row.mask)return original;
- const [source,mask]=await Promise.all([createImageBitmap(original),createImageBitmap(blobFromPng(row.mask))]);
+function photoFields(asset){
+ const fields={image:asset.image||'',mask:asset.mask||''};
+ if(Number.isInteger(asset.white_tolerance))Object.assign(fields,{white_tolerance:asset.white_tolerance,remove_white:asset.remove_white===true});
+ return fields;
+}
+
+async function photoCanvas(row, packed=false){
+ const images=await Promise.allSettled([createImageBitmap(blobFromPng(row.image)),createImageBitmap(blobFromPng(row.mask))]);
  try{
+  const [source,mask]=images.map(result=>{if(result.status==='rejected')throw result.reason;return result.value});
+  if(source.width!==mask.width||source.height!==mask.height)throw Error('Invalid image mask size');
   const canvas=document.createElement('canvas');
   canvas.width=source.width;canvas.height=source.height;
   const context=canvas.getContext('2d',{willReadFrequently:true});
@@ -174,30 +188,46 @@ async function imageSource(row) {
   const data=context.getImageData(0,0,canvas.width,canvas.height);
   context.drawImage(mask,0,0);
   const alpha=context.getImageData(0,0,canvas.width,canvas.height).data;
-  for(let i=0;i<alpha.length;i+=4)data.data[i+3]=alpha[i];
+  for(let i=0;i<alpha.length;i+=4){
+   if(packed){data.data[i+1]=alpha[i+1];data.data[i+2]=alpha[i+2]}
+   else data.data[i+3]=alpha[i];
+  }
   context.putImageData(data,0,0);
-  return new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
- }finally{source.close();mask.close()}
+  return canvas;
+ }finally{for(const result of images)if(result.status==='fulfilled')result.value.close()}
+}
+
+async function imageSource(row) {
+ if(row.source)return {blob:row.source,packed:row.packedSource};
+ if(!row.image)return null;
+ if(!row.mask)return {blob:blobFromPng(row.image),packed:false};
+ const packed=Number.isInteger(row.white_tolerance),canvas=await photoCanvas(row,packed);
+ // An opaque canvas tells the browser PNG encoder to store the three data channels as RGB.
+ const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+ return {blob,packed};
 }
 
 async function openImageEditor(row,replacement,onApply) {
  const dialog=$('#image-editor');
  if(dialog.open)return;
- let source;
- try{source=replacement||await imageSource(row)}
+ let asset;
+ try{asset=replacement?{blob:replacement,packed:false}:await imageSource(row)}
  catch{return notice('This image could not be read. Choose a replacement image.',true)}
- if(!source)return notice('Choose an image file to edit',true);
+ if(!asset?.blob)return notice('Choose an image file to edit',true);
+ const {blob:source,packed:packedSource}=asset;
  if(source.size>Number(settings.max_image_upload_mib)*1024*1024)
   return notice('Source file exceeds the configured upload limit',true);
  const options={...imageDefaults};
  if(!replacement&&row.source)Object.assign(options,row.imageOptions);
  else if(!replacement&&row.image)Object.assign(options,{
-  gamma:1,auto_contrast:false,dither:'none',fit:row.fullWidth?'maximum':'original',
+  gamma:1,auto_contrast:false,dither:'none',fit:'original',full_width:Boolean(row.fullWidth),
+  remove_white:row.remove_white===true,white_tolerance:row.white_tolerance??0,
   align:row.querySelector?.('[data-item=align]')?.value||'center'});
- const current={row,source,options,original:{...options},past:[],future:[],version:0,onApply,finished:null,inFlight:false};
+ const current={row,source,packedSource,options,original:{...options},past:[],future:[],version:0,onApply,finished:null,inFlight:false};
  editing=current;
  $('#thermal-preview').hidden=true;
  $('#thermal-preview').removeAttribute('src');
+ $('#image-preview-paper').classList.remove('has-alpha');
  $('#crop-ratio').value='free';$('#crop-tool').value='box';cropEditor.ratio='free';cropEditor.setSource(null);
  $('#crop-hint').textContent='Drag the box or its corners to crop.';
  updateImageFields();dialog.showModal();
@@ -211,7 +241,7 @@ async function openImageEditor(row,replacement,onApply) {
    bitmap.close();bitmap=small;
   }
   if(editing!==current){bitmap.close();return}
-  current.bitmap=bitmap;cropEditor.setSource(bitmap);
+  current.bitmap=bitmap;cropEditor.setSource(bitmap,packedSource);
  }catch{
   if(editing!==current)return;
   current.proxy=true;$('#crop-hint').textContent='Preparing an editable view of this photo…';
@@ -228,6 +258,8 @@ function updateImageFields() {
  }
  $('#rotation-value').textContent=editing.options.rotation+'°';
  $('#fill-height-field').hidden=editing.options.fit!=='fill';
+ $('#white-tolerance-field').hidden=!editing.options.remove_white;
+ $('#white-tolerance-value').textContent=editing.options.white_tolerance;
  $('#image-undo').disabled=!editing.past.length;
  $('#image-redo').disabled=!editing.future.length;
 }
@@ -287,7 +319,7 @@ function scheduleImagePreview() {
 
 async function requestThermalImage(current){
  if(editing!==current||current.inFlight)return;
- const version=current.version,options={...current.options,alpha:Boolean(current.onApply),
+ const version=current.version,options={...current.options,alpha:true,packed_source:Boolean(current.packedSource),
   source_proxy:Boolean(current.proxy)};
  const controller=new AbortController();
  current.controller=controller;current.inFlight=true;
@@ -310,6 +342,7 @@ async function requestThermalImage(current){
   current.finished=data;
   const visual=$('#thermal-preview'),paper=printableWidth();
   visual.src=candidate.src;
+  $('#image-preview-paper').classList.toggle('has-alpha',Boolean(data.mask));
   visual.style.width=(100*data.width/paper)+'%';
   visual.style.justifySelf=options.align==='left'?'start':options.align==='right'?'end':'center';
   visual.hidden=false;
@@ -333,7 +366,7 @@ async function requestThermalImage(current){
 }
 
 function applyCurrentImage(){
- const {row,source,options,finished,onApply}=editing;
+ const {row,source,packedSource,options,finished,onApply}=editing;
  if(!finished){
   editing.apply=true;
   $('#apply-image').textContent='Applying when ready…';
@@ -341,11 +374,11 @@ function applyCurrentImage(){
   requestThermalImage(editing);
   return;
  }
- const result={image:finished.image,mask:finished.mask||'',preview:finished.preview,fullWidth:options.fit==='maximum',
-  resizeToFit:false,source,imageOptions:{...options},width:finished.width,height:finished.height};
+ const result={...photoFields(finished),preview:finished.preview,fullWidth:options.fit==='maximum'||Boolean(options.full_width),
+  resizeToFit:false,source,packedSource,imageOptions:{...options},width:finished.width,height:finished.height};
  if(onApply)onApply(result);
  else{
-  Object.assign(row,result);
+  Object.assign(row,result,{remove_white:result.remove_white,white_tolerance:result.white_tolerance});
   row.querySelector('[data-item=align]').value=options.align;
   updateRowImage(row);
  }
@@ -368,7 +401,8 @@ function initImageEditor() {
    const o=editing.options,axis=field.name==='flip_x';
    changeImage(axis?{flip_x:field.checked,left:1-o.right,right:1-o.left,x:1-o.x}:
                     {flip_y:field.checked,top:1-o.bottom,bottom:1-o.top,y:1-o.y});
-  }else changeImage({[field.name]:field.type==='checkbox'?field.checked:
+  }else if(field.name==='fit')changeImage({fit:field.value,full_width:false});
+  else changeImage({[field.name]:field.type==='checkbox'?field.checked:
     field.type==='number'?Number(field.value):field.value});
  };
  $('#image-options').onchange=e=>{if(e.target.type==='range')finishImageGesture()};

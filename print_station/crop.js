@@ -10,7 +10,8 @@ function photoGeometry(options, naturalWidth, naturalHeight) {
  let x=options.left+(w-iw)*options.x,y=options.top+(h-ih)*options.y;
  let innerWidth=iw,innerHeight=ih;
  if(options.fit==='fill'){
-  const target=Math.min(printableWidth(),Number(settings.image_width_dots))/Number(options.fill_height);
+  const width=options.full_width?printableWidth():Math.min(printableWidth(),Number(settings.image_width_dots));
+  const target=width/Number(options.fill_height);
   if(iw*width/(ih*height)>target){
    innerWidth=ih*height*target/width;x+=(iw-innerWidth)*options.x;
   }else{
@@ -40,8 +41,9 @@ class PhotoCrop {
    this.change({zoom:limit(this.options().zoom+(e.deltaY<0?.15:-.15),1,5)});
   },{passive:false});
  }
- setSource(source){
+ setSource(source,packed=false){
   this.source=source;
+  this.packed=packed;
   this.cache=null;
   this.points.clear();
   this.queue();
@@ -63,6 +65,13 @@ class PhotoCrop {
    ctx.rotate(rotation*Math.PI/180);
    const sw=(source.naturalWidth||source.width)*scale,sh=(source.naturalHeight||source.height)*scale;
    ctx.drawImage(source,-sw/2,-sh/2,sw,sh);
+   if(this.packed){
+    const preview=this.packedPreview||=document.createElement('canvas');
+    preview.width=p.width;preview.height=p.height;
+    const pixels=ctx.getImageData(0,0,p.width,p.height),data=pixels.data;
+    for(let i=0;i<data.length;i+=4){data[i+3]=data[i+1];data[i+1]=data[i+2]=data[i]}
+    preview.getContext('2d').putImageData(pixels,0,0);
+   }
    this.cache=key;
   }
  }
@@ -152,7 +161,7 @@ class PhotoCrop {
   this.layout={width:g.width,height:g.height,rotation:o.rotation};this.fit();
   const {left,top}=this.layout,p=this.proxy,pw=p.width,ph=p.height;
   ctx.fillStyle='#dfdbce';ctx.fillRect(left,top,pw,ph);
-  ctx.drawImage(p,left,top);
+  ctx.drawImage(this.packed?this.packedPreview:p,left,top);
   const x=left+pw*g.x,y=top+ph*g.y,w=pw*g.innerWidth,h=ph*g.innerHeight;
   ctx.fillStyle='#060a13a6';
   ctx.fillRect(left,top,pw,y-top);ctx.fillRect(left,y,x-left,h);
@@ -162,12 +171,14 @@ class PhotoCrop {
    this.tone.height=Math.min(260,Math.max(1,Math.round(h)));
    const tc=this.tone.getContext('2d',{willReadFrequently:true});
    const tw=this.tone.width,th=this.tone.height;
-   tc.fillStyle='white';tc.fillRect(0,0,tw,th);
    tc.drawImage(p,pw*g.x,ph*g.y,pw*g.innerWidth,ph*g.innerHeight,0,0,tw,th);
    const pixels=tc.getImageData(0,0,tw,th),data=pixels.data;
    let minimum=255,maximum=0,sum=0;
    for(let i=0;i<data.length;i+=4){
-    const gray=Math.round(.299*data[i]+.587*data[i+1]+.114*data[i+2]);
+    const distance=this.packed?data[i+2]:255-Math.min(data[i],data[i+1],data[i+2]);
+    if(this.packed)data[i+3]=data[i+1];
+    if(o.remove_white&&distance<=o.white_tolerance)data[i+3]=0;
+    const gray=this.packed?data[i]:Math.round(.299*data[i]+.587*data[i+1]+.114*data[i+2]);
     data[i]=gray;minimum=Math.min(minimum,gray);maximum=Math.max(maximum,gray);sum+=gray;
    }
    const mean=sum/(tw*th);
@@ -180,6 +191,10 @@ class PhotoCrop {
     data[i]=data[i+1]=data[i+2]=corrected;
    }
    tc.putImageData(pixels,0,0);
+   ctx.fillStyle='#fff';ctx.fillRect(x,y,w,h);
+   ctx.fillStyle='#d0d6db';
+   for(let row=0;row*12<h;row++)for(let col=row%2;col*12<w;col+=2)
+    ctx.fillRect(x+col*12,y+row*12,Math.min(12,w-col*12),Math.min(12,h-row*12));
    ctx.drawImage(this.tone,x,y,w,h);
   }
   ctx.strokeStyle='#ffd381';ctx.lineWidth=2;ctx.strokeRect(x,y,w,h);

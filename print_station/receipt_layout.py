@@ -60,6 +60,22 @@ def dimensions(conf):
     return left, width
 
 
+def clean_photo(entry):
+    photo = {}
+    for key, cap in (("image", graphics.MAX_PNG), ("mask", graphics.MAX_MASK_PNG)):
+        value = entry.get(key, "")
+        if not isinstance(value, str) or len(value) > cap * 4 // 3:
+            raise ValueError(f"Invalid photo {key}")
+        if value or key == "image":
+            photo[key] = value
+    if "white_tolerance" in entry:
+        if "mask" not in photo:
+            raise ValueError("Missing editable photo mask")
+        photo.update(white_tolerance=integer(entry, "white_tolerance", 0, 0, 64),
+                     remove_white=boolean(entry, "remove_white"))
+    return photo
+
+
 def clean_item(entry, typ):
     item = {"type": typ, "text": str(entry.get("text", "")), "label": str(entry.get("label", ""))}
     if len(item["text"]) > BARCODE_LIMITS.get(typ, 160) or len(item["label"]) > 40 or any(
@@ -97,7 +113,7 @@ def clean_item(entry, typ):
                     aztec_ecc=integer(entry, "aztec_ecc", 23, 5, 95),
                     hri=boolean(entry, "hri"))
     if typ == "image":
-        item["image"] = entry.get("image", "")
+        item.update(clean_photo(entry))
         item["full_width"] = boolean(entry, "full_width")
     return item
 
@@ -364,7 +380,12 @@ def render_item(item, conf, left, width):
             extra_black = min(width, len(item["text"]) * 12 * item["size"]) * height
     elif typ in SHAPES | {"image"}:
         available = width if item.get("full_width") else min(width, int(conf["image_width_dots"]))
-        bitmap = graphics.decode_png(item["image"], available) if typ == "image" else draw_shape(item, width)
+        if typ == "image":
+            picture = graphics.decode_png(item["image"], available)
+            mask = graphics.photo_mask(item["mask"], picture.size) if item.get("mask") else None
+            bitmap = graphics.photo_on_paper(picture, mask)
+        else:
+            bitmap = draw_shape(item, width)
         raw = graphics.encode(bitmap, mode, item["align"])
         height = bitmap.height + (30 if mode == "legacy" else 0)
         extra_area = bitmap.width * bitmap.height

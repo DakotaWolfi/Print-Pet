@@ -1,10 +1,53 @@
 """Large-source receipt photo conversion, no actual printer hardware."""
+import base64
 import io
 import unittest
 from PIL import Image
 from image_prepare import prepare_receipt_image,MAX_UPLOAD
 
+
+def encoded(image, format="PNG", **options):
+    output = io.BytesIO()
+    image.save(output, format, **options)
+    return output.getvalue()
+
+
+def decoded(result, key):
+    with Image.open(io.BytesIO(base64.b64decode(result[key]))) as image:
+        return image.copy()
+
+
 class PrepareReceiptImageTests(unittest.TestCase):
+    def test_remove_white_preserves_alpha_and_reopens_saved_background(self):
+        source = Image.new("RGBA", (4, 1))
+        source.putdata([(255, 255, 255, 255), (252, 252, 252, 255), (90, 60, 10, 91), (5, 0, 5, 0)])
+        options = {"alpha": True, "dither": "none", "gamma": 1, "invert": True}
+        original = prepare_receipt_image(encoded(source), options=options)
+        self.assertEqual(list(decoded(original, "mask").getdata()), [255, 255, 91, 0])
+        result = prepare_receipt_image(encoded(source), options=dict(options, remove_white=True))
+        mask = decoded(result, "mask")
+        self.assertEqual(list(mask.getchannel("R").getdata()), [0, 255, 91, 0])
+        self.assertEqual(list(decoded(result, "preview").getchannel("A").getdata()), [0, 255, 91, 0])
+
+        save = Image.merge("RGB", (decoded(result, "image").convert("L"), mask.getchannel("G"), mask.getchannel("B")))
+        reopened = {"packed_source": True, "dither": "none", "gamma": 1}
+        restored = prepare_receipt_image(encoded(save), options=reopened)
+        self.assertEqual(list(decoded(restored, "mask").getchannel("R").getdata()), [255, 255, 91, 0])
+        tolerant = prepare_receipt_image(encoded(save), options=dict(reopened, remove_white=True, white_tolerance=5))
+        self.assertEqual(list(decoded(tolerant, "mask").getchannel("R").getdata()), [0, 0, 91, 0])
+        self.assertEqual(decoded(tolerant, "image").tobytes(), decoded(result, "image").tobytes())
+
+    def test_tolerance_removes_jpeg_off_white_and_preserves_colored_ink(self):
+        source = Image.new("RGB", (48, 8), (247, 248, 249))
+        source.paste((255, 255, 255), (0, 0, 16, 8))
+        source.paste((252, 250, 180), (32, 0, 48, 8))
+        raw = encoded(source, "JPEG", quality=94, subsampling=0)
+        self.assertNotIn("mask", prepare_receipt_image(raw))
+        exact = prepare_receipt_image(raw, options={"remove_white": True})
+        tolerant = prepare_receipt_image(raw, options={"remove_white": True, "white_tolerance": 15})
+        self.assertEqual([decoded(exact, "mask").getpixel((x, 3))[0] for x in (4, 20, 40)], [0, 255, 255])
+        self.assertEqual([decoded(tolerant, "mask").getpixel((x, 3))[0] for x in (4, 20, 40)], [0, 0, 255])
+
     def test_large_color_source_is_dithered_small_png(self):
         gray=Image.linear_gradient("L").resize((2048,1536))
         im=Image.merge("RGB",(gray,gray,gray))

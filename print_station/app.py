@@ -27,6 +27,7 @@ import print_pass
 import printer_status
 import receipt_layout
 import studio_layout
+from PIL import Image
 from draft_reaction import submit as react_to_draft
 from image_prepare import prepare_receipt_image, MAX_UPLOAD
 IMAGE_PREPARE_SLOTS=threading.BoundedSemaphore(2)
@@ -316,9 +317,18 @@ def validate_custom(payload, conf, *, decode_images=True):
             if not item["full_width"]:
                 width = min(width, conf["image_width_dots"])
             if entry.get("resize_to_fit") is True:
+                if item.get("mask"):
+                    original = graphics.decode_png(item["image"], 576)
+                    mask = graphics.photo_mask(item["mask"], original.size)
                 item["image"] = graphics.fit_saved_png(item["image"], width)
+                if item.get("mask"):
+                    resized = graphics.decode_png(item["image"], width)
+                    if resized.size != original.size:
+                        item["mask"] = studio_layout.png(mask.resize(resized.size, Image.Resampling.NEAREST))
             elif decode_images:
-                graphics.decode_png(item["image"], width)
+                picture = graphics.decode_png(item["image"], width)
+                if item.get("mask"):
+                    graphics.photo_mask(item["mask"], picture.size)
         clean_items.append(item)
     return {"title": title, "subtitle": str(payload.get("subtitle", ""))[:64],
             "footer": str(payload.get("footer", conf["footer"]))[:100], "lines": clean_items}
@@ -857,6 +867,10 @@ class Handler(BaseHTTPRequestHandler):
                              "challenge_enabled": self.conf["challenge_enabled"],
                              "image_settings": {k: self.conf[k] for k in IMAGE_SETTINGS},
                              "studio_settings": {"max_height_dots": studio_layout.MAX_HEIGHT,
+                                                 "max_layer_width": studio_layout.MAX_LAYER_WIDTH,
+                                                 "max_layer_height": studio_layout.MAX_LAYER_HEIGHT,
+                                                 "max_layer_pixels": studio_layout.MAX_PIXELS,
+                                                 "workspace_overhang": studio_layout.WORKSPACE_OVERHANG,
                                                  "dpi": graphics.DPI}})
         else: self.reply(404, {"error": "Not found"})
     def diagnostics(self, refresh=False):
@@ -970,7 +984,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(options, dict):
                         return self.reply(400, {"code": "invalid_image", "error": "Invalid image adjustments"})
                     _, width = receipt_layout.dimensions(self.conf)
-                    if options.get("fit") != "maximum":
+                    if options.get("fit") != "maximum" and options.get("full_width") is not True:
                         width = min(width, self.conf["image_width_dots"])
                     image = prepare_receipt_image(self.rfile.read(size), brightness=brightness, width=width,
                                                   options=options, mode=self.conf["graphics_mode"])

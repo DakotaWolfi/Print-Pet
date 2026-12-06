@@ -101,16 +101,15 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
     <label>Paper zoom<select id="studio-zoom"><option value="0.6">60%</option><option value="0.8">80%</option><option value="1" selected>Fit width</option><option value="1.25">125%</option><option value="1.6">160%</option></select></label>
    </div>
    <div class="studio-length-controls">
-    <label>Paper length (mm)<input id="studio-length" type="number" min="0" step="any" inputmode="decimal"></label>
+    <label>Paper length (mm)<input id="studio-length" type="number" min="0" step="1" inputmode="numeric"></label>
     <label class="check"><input id="studio-auto-length" type="checkbox" checked>Automatic paper length</label>
     <button type="button" class="secondary" id="studio-extend">Extend paper</button>
     <button type="button" class="secondary" id="studio-fit">Fit to content</button>
    </div>
-   <div class="studio-scroll" id="studio-scroll" tabindex="0" aria-label="Printable paper. Use arrow keys to move the selected object.">
+   <div class="studio-scroll" id="studio-scroll" tabindex="0" aria-label="Artwork workspace. Use arrow keys to move the selected object.">
     <div id="studio-sheet">
+     <div id="studio-paper"><p id="studio-empty">Add something to the paper.</p><div id="studio-paper-end" aria-hidden="true" hidden><span>Print ends here</span></div></div>
      <div id="studio-stage"></div>
-     <p id="studio-empty">Add something to the paper.</p>
-     <div id="studio-paper-end" aria-hidden="true" hidden><span>Print ends here</span></div>
     </div>
     <img id="studio-thermal" alt="Authoritative black-and-white thermal print preview" hidden>
    </div>
@@ -208,6 +207,8 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <label id="fill-height-field">Fill height in dots<input name="fill_height" type="number" min="8" max="1024" step="1"></label>
 <label>Dithering<select name="dither"><option value="diffusion">Floyd–Steinberg</option><option value="ordered">Ordered</option><option value="none">Threshold only</option></select></label>
 <label>Brightness<input name="brightness" type="range" min=".1" max="2" step=".05"></label>
+<label class="check"><input name="remove_white" type="checkbox">Remove white background</label>
+<label id="white-tolerance-field" hidden>White-removal tolerance <span id="white-tolerance-value" aria-hidden="true">0</span><input name="white_tolerance" type="range" min="0" max="64" step="1"></label>
 </div><details id="photo-tones"><summary>More tonal controls</summary><div class="field-grid">
 <label>Contrast<input name="contrast" type="range" min=".1" max="3" step=".05"></label>
 <label>Gamma<input name="gamma" type="range" min=".2" max="4" step=".05"></label>

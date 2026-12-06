@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 
 import app
 import graphics
+from image_prepare import prepare_receipt_image
 import receipt_layout as layout
 import studio_layout as studio
 
@@ -152,8 +153,10 @@ class StudioTests(unittest.TestCase):
         normalized, output = studio.compose(fixed, app.DEFAULT)
         self.assertIs(normalized["automaticLength"], False)
         self.assertEqual(output.height, 6000)
-        with self.assertRaisesRegex(ValueError, "outside the printable area"):
-            studio.compose(dict(fixed, length=5500), app.DEFAULT)
+        clipped_design, clipped = studio.compose(dict(fixed, length=5500), app.DEFAULT)
+        self.assertEqual(clipped.height, 5500)
+        self.assertEqual(clipped.getextrema(), (255, 255))
+        self.assertEqual(clipped_design["objects"][0]["y"], 5600)
         with self.assertRaisesRegex(ValueError, "fixed sheet"):
             studio.compose(dict(fixed, length=0), app.DEFAULT)
         with self.assertRaisesRegex(ValueError, "length must be"):
@@ -178,13 +181,45 @@ class StudioTests(unittest.TestCase):
 
     def test_strict_types_and_bounds(self):
         shape = obj("frame", "shape", 70, 70, 80, 80)
-        for invalid in (dict(shape, rotation=90, x=20), dict(shape, y=studio.MAX_HEIGHT+1),
+        for invalid in (dict(shape, x=-studio.WORKSPACE_OVERHANG-1),
+                        dict(shape, y=studio.MAX_HEIGHT+studio.WORKSPACE_OVERHANG+1),
                         dict(shape, rotation=math.nan), dict(shape, type="script"),
-                        dict(shape, w=514), dict(shape, type="image", image="https://example.invalid/a.png")):
+                        dict(shape, w=studio.MAX_LAYER_WIDTH+1), dict(shape, w=2000, h=2000),
+                        dict(shape, type="image", image="https://example.invalid/a.png")):
             with self.subTest(case=invalid), self.assertRaises(ValueError):
                 studio.compose(design(invalid), app.DEFAULT)
         with self.assertRaisesRegex(ValueError, "Duplicate object"):
             studio.compose(design(shape, shape), app.DEFAULT)
+
+    def test_oversized_and_off_paper_layers_are_cropped_without_resizing(self):
+        bitmap = Image.new("1", (70, 12), 1)
+        bitmap.paste(0, (35, 0, 70, 12))
+        photo = obj("image", "oversize", -50, 80, 700, 240, image=studio.png(bitmap))
+        floating = obj("rectangle", "offpaper", 750, 400, 40, 30, filled=True)
+        saved = json.loads(json.dumps(design(photo, floating, length=150)))
+        fixed = dict(saved, automaticLength=False)
+        normalized, printed = studio.compose(fixed, app.DEFAULT)
+        self.assertEqual((normalized["objects"][0]["x"], normalized["objects"][0]["w"]), (-50, 700))
+        self.assertEqual(printed.size, (512, 150))
+        self.assertEqual(printed.getpixel((299, 149)), 0)
+        self.assertEqual(printed.getpixel((300, 149)), 255)
+        self.assertEqual(studio.compose(saved, app.DEFAULT)[1].height, 200)
+        self.assertIn("offpaper", studio.compose(fixed, app.DEFAULT, preview=True)["tiles"])
+
+    def test_rotated_layer_across_top_and_right_is_clipped_in_both_rasters(self):
+        shape = obj("rectangle", "rotated", 510, -4, 100, 40, filled=True)
+        shape["rotation"] = 35
+        document = dict(design(shape, length=65), automaticLength=False)
+        for mode in ("legacy", "modern"):
+            conf = dict(app.DEFAULT, graphics_mode=mode)
+            _, output = studio.compose(document, conf)
+            self.assertEqual(output.getpixel((511, 0)), 0)
+            self.assertEqual(output.getpixel((511, 30)), 255)
+            self.assertEqual(output.getpixel((480, 0)), 255)
+            self.assertEqual(output.getpixel((470, 2)), 255)
+            self.assertEqual(output.size, (512, 65))
+            preview = image_from(studio.compose(document, conf, preview=True)["image"])
+            self.assertEqual(preview.tobytes(), graphics.thermal_preview(output, mode).tobytes())
 
     def test_receipt_conversion_preserves_blocks_and_columns(self):
         receipt = app.validate_custom({"title": "Order", "subtitle": "FMI", "footer": "THANKS", "lines": [
@@ -206,6 +241,27 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(studio.validate(round_trip, app.DEFAULT), converted)
         self.assertIn(b"Qty", app.make_custom_receipt(receipt, app.DEFAULT))
         studio.compose(round_trip, app.DEFAULT, preview=True)
+
+    def test_structured_photo_mask_survives_print_and_studio_conversion(self):
+        original = Image.new("RGB", (64, 16), "white")
+        original.paste((0, 0, 0), (32, 0, 64, 16))
+        source = io.BytesIO()
+        original.save(source, "JPEG", quality=95)
+        prepared = prepare_receipt_image(source.getvalue(), options={"remove_white": True, "white_tolerance": 8,
+                                                                    "invert": True, "dither": "none"})
+        payload = {"title": "Cutout", "lines": [{"type": "image", **prepared}]}
+        structured = app.validate_custom(payload, app.DEFAULT)
+        row = structured["lines"][0]
+        self.assertEqual(row["mask"], prepared["mask"])
+        # Inversion makes the original white background black before masking.
+        self.assertEqual(graphics.decode_png(row["image"], 512).getpixel((4, 4)), 0)
+        self.assertEqual(layout.render_item(row, app.DEFAULT, 0, 512)[3], 0)
+        converted = studio.convert(structured, app.DEFAULT)
+        photo = next(layer for layer in converted["objects"] if layer["type"] == "image")
+        studio.compose(converted, app.DEFAULT)
+        self.assertEqual(photo["mask"], row["mask"])
+        self.assertEqual(photo["white_tolerance"], 8)
+        self.assertTrue(photo["transparent"])
 
     def test_capacity_ecc_module_limits_and_fixed_formats(self):
         self.assertLess(layout.qr_capacity(120, 3, "H"), layout.qr_capacity(120, 3, "L"))

@@ -1,4 +1,5 @@
 """Actual desktop and touchscreen workflows, with external traffic blocked."""
+import base64
 import io
 import json
 import os
@@ -307,17 +308,22 @@ def long_paper(browser, url):
     assert page.evaluate("artwork.length")==0
     dropped=page.evaluate("JSON.stringify(activeObject())")
     content=page.evaluate("studioLength()")
-    expect(page.locator("#studio-size")).to_contain_text("Max 1693.33 mm")
+    expect(page.locator("#studio-size")).to_contain_text("Max 1693 mm")
 
     field=page.get_by_label("Paper length (mm)")
+    expect(field).to_have_attribute("step", "1")
+    expect(field).to_have_attribute("inputmode", "numeric")
+    field.fill("1580.25")
+    field.press("Tab")
+    assert page.evaluate("artwork.length")==0
     field.fill("1580")
     field.press("Tab")
     assert page.evaluate("studioLength()")==11197
     page.get_by_role("button",name="Extend paper").click()
-    expect(field).to_have_value("1680.07")
+    expect(field).to_have_value("1680")
     expect(page.locator("#studio-length-warning")).to_contain_text("Approaching")
     page.get_by_role("button",name="Extend paper").click()
-    expect(field).to_have_value("1693.33")
+    expect(field).to_have_value("1693")
     expect(page.get_by_role("button",name="Extend paper")).to_be_disabled()
     expect(page.locator("#studio-length-warning")).to_contain_text("Maximum print length reached")
     assert page.evaluate("JSON.stringify(activeObject())")==dropped
@@ -339,7 +345,9 @@ def long_paper(browser, url):
     x,y=mouse_position(page)
     page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+80,steps=8);page.mouse.up()
     assert page.evaluate("studioLength()")==content
-    assert page.evaluate("() => boxFor(activeObject()).bottom<=artwork.length+.501")
+    assert page.evaluate("() => boxFor(activeObject()).bottom>artwork.length+8")
+    page.get_by_role("button", name="Thermal preview").click()
+    page.wait_for_function("length => previewAt===studioEpoch && $('#studio-thermal').naturalHeight===length",arg=content)
     assert not blocked,blocked
     assert not errors,errors
     context.close()
@@ -360,12 +368,124 @@ def long_paper_touch(browser, url):
     client.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
     assert page.evaluate("activeObject().y")>1700
     assert page.evaluate("artwork.length")==0
+    page.get_by_label("Automatic paper length").uncheck()
+    page.locator("#studio-layers button").tap()
+    page.locator("#studio-scroll").scroll_into_view_if_needed()
+    x,y=mouse_position(page)
+    left=page.evaluate("() => $('#studio-scroll').getBoundingClientRect().left+6")
+    client.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":x,"y":y}]})
+    for fraction in (.25,.5,.75,1):
+        client.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":x+(left-x)*fraction,"y":y}]})
+    page.wait_for_function("() => studioDrag?.node.x()<0")
+    client.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+    assert page.evaluate("activeObject().x")<0
+    page.locator("#studio-rotate").tap()
+    assert page.evaluate("activeObject().rotation")==90
     assert not blocked,blocked
     assert not errors,errors
     context.close()
 
 
-def history(browser,url):
+def image_pixels(encoded):
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as source:
+        return source.convert("RGBA")
+
+
+def cutout(browser, url):
+    context,page,blocked,errors=local_browser(browser,viewport={"width":1280,"height":960})
+    page.goto(url+"#studio")
+    page.locator("#studio-add-shape").select_option("rectangle")
+    page.get_by_label("Filled").check()
+    picture=Image.new("RGBA",(96,64),"white")
+    picture.paste((250,249,251,255),(32,0,64,64))
+    picture.paste((255,255,255,0),(64,0,80,64))
+    picture.paste((0,0,0,93),(80,0,96,64))
+    upload=io.BytesIO();picture.save(upload,"PNG")
+    page.locator("#studio-upload").set_input_files({"name":"cutout.png","mimeType":"image/png","buffer":upload.getvalue()})
+    remove=page.get_by_label("Remove white background")
+    expect(remove).not_to_be_checked()
+    visual=page.locator("#thermal-preview")
+    expect(visual).to_be_visible()
+    original=visual.get_attribute("src")
+    remove.check()
+    expect(visual).to_have_attribute("src",original)
+    page.wait_for_function("() => editing.finished?.remove_white")
+    page.get_by_role("slider",name="White-removal tolerance").fill("10")
+    page.wait_for_function("() => editing.finished?.white_tolerance===10")
+    assert [image_pixels(visual.get_attribute("src").split(",")[1]).getpixel((x,12))[3] for x in (12,40,70,90)]==[0,0,0,93]
+    page.get_by_role("button",name="Apply image",exact=True).click()
+    page.wait_for_function("() => previewAt===studioEpoch")
+    photo=page.evaluate("activeObject()")
+    assert photo["transparent"] and photo["white_tolerance"]==10
+    thermal=lambda: image_pixels(page.locator("#studio-thermal").get_attribute("src").split(",")[1])
+    point=(round(photo["x"]-photo["w"]/2+10),round(photo["y"]))
+    assert thermal().getpixel(point)[0]==0  # filled rectangle behind the removed white
+
+    page.get_by_label("Automatic paper length").uncheck()
+    page.get_by_label("Paper length (mm)").fill("28")
+    page.get_by_label("Paper length (mm)").press("Tab")
+    page.get_by_text("Exact position, size and rotation").click()
+    for label,value in (("Width in dots","720"),("Height in dots","260"),("Horizontal center (dots)","-460"),
+                        ("Vertical center (dots)","-45"),("Rotation in degrees","35")):
+        control=page.get_by_label(label,exact=True)
+        control.fill(value);control.press("Tab")
+    page.locator("#studio-layers button[data-off-paper]").click()
+    assert page.evaluate("activeObject().x")==-460
+    assert page.evaluate("activeObject().w")==720
+    assert page.evaluate("activeObject().y")==-45
+    viewport=page.locator("#studio-scroll")
+    viewport.scroll_into_view_if_needed()
+    # The layer list pans the workspace so a completely off-paper item is draggable.
+    drag(page,32,8)
+    assert page.evaluate("activeObject().x")>-460 and page.evaluate("activeObject().x")<0
+
+    page.locator("#studio-templates summary").click()
+    page.locator("#studio-save").click()
+    saved=page.evaluate("JSON.stringify(artwork)")
+    page.locator("#studio-load").click()
+    assert page.evaluate("artwork.objects")==json.loads(saved)["objects"]
+    with page.expect_download() as exported:
+        page.locator("#studio-export").click()
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/"cutout.json"
+        exported.value.save_as(path)
+        page.reload()
+        page.locator("#studio-templates summary").click()
+        page.locator("#studio-import").set_input_files(path)
+    expect(page.locator("#flash")).to_contain_text("template imported")
+    layer=page.locator("#studio-layers button[data-off-paper]")
+    layer.click()
+    assert page.evaluate("activeObject().mask")==photo["mask"]
+    assert page.evaluate("activeObject().w")==720
+    assert page.evaluate("activeObject().y")<0
+    page.get_by_label("Automatic paper length").check()
+    page.get_by_text("Exact position, size and rotation").click()
+    page.get_by_label("Horizontal center (dots)").fill("300")
+    page.get_by_label("Horizontal center (dots)").press("Tab")
+    page.get_by_label("Vertical center (dots)").fill("130")
+    page.get_by_label("Vertical center (dots)").press("Tab")
+    assert page.evaluate("studioLength()")>198
+
+    page.get_by_role("button",name="Edit image",exact=True).click()
+    expect(remove).to_be_checked()
+    page.wait_for_function("() => editing.finished?.mask")
+    remove.uncheck()
+    page.wait_for_function("() => editing.finished?.remove_white===false")
+    restored=image_pixels(visual.get_attribute("src").split(",")[1])
+    assert [restored.getpixel((x,12))[3] for x in (12,40,70,90)]==[255,255,0,93]
+    page.locator("#image-undo").click()
+    expect(remove).to_be_checked()
+    page.wait_for_function("() => editing.finished?.remove_white")
+    page.get_by_role("button",name="Apply image",exact=True).click()
+    page.locator("#studio-print").click()
+    expect(page.locator("#flash")).to_contain_text("Artwork queued")
+    assert not blocked,blocked
+    assert not errors,errors
+    context.close()
+    return photo["mask"]
+
+
+def history(browser,url,mask=None):
     context,page,blocked,errors=local_browser(browser,ignore_https_errors=True,
                                               extra_http_headers={"X-Forwarded-Proto":"https"})
     page.goto(url+"#history")
@@ -373,8 +493,11 @@ def history(browser,url):
     page.get_by_role("button",name="Unlock history").click()
     expect(page.locator("#history-list")).to_contain_text("MEME STUDIO")
     page.get_by_role("button",name="Edit / Reprint").first.click()
-    expect(page.locator("#studio-layers button")).to_have_count(5)
-    assert page.evaluate("artwork.objects.some(o=>o.type==='image'&&o.image.length>50)")
+    expect(page.locator("#studio-layers button")).to_have_count(2 if mask else 5)
+    photo=page.evaluate("artwork.objects.find(o=>o.type==='image')")
+    assert len(photo["image"])>50
+    if mask:
+        assert photo["mask"]==mask and photo["remove_white"] and photo["white_tolerance"]==10
     assert not blocked,blocked
     assert not errors,errors
     context.close()
@@ -400,10 +523,12 @@ def main():
                 history(browser,f"https://127.0.0.1:{admin.server_port}/")
                 long_paper(browser,conf["nfc_url"])
                 long_paper_touch(browser,conf["nfc_url"])
+                mask=cutout(browser,conf["nfc_url"])
+                history(browser,f"https://127.0.0.1:{admin.server_port}/",mask)
             finally:
                 browser.close()
                 for server in (guest,admin):server.shutdown();server.server_close()
-    print("Meme Studio desktop, touchscreen, long-paper, offline and history checks passed")
+    print("Meme Studio desktop, touchscreen, long-paper, transparency round-trip and history checks passed")
 
 
 if __name__=="__main__":
