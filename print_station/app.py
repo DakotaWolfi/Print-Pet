@@ -19,6 +19,8 @@ import struct
 import socket
 import subprocess
 import threading
+import tempfile
+import signal
 import time
 import sys
 
@@ -41,6 +43,8 @@ import station_services
 from PIL import Image
 from draft_reaction import submit as react_to_draft
 from image_prepare import prepare_receipt_image, MAX_UPLOAD
+from image_intake import MAX_SOURCE_BYTES
+IMAGE_INTAKE_SLOT=threading.BoundedSemaphore(1)
 IMAGE_PREPARE_SLOTS=threading.BoundedSemaphore(2)
 IMAGE_PREPARE_LOCK=threading.Lock()
 IMAGE_PREPARE_HISTORY={}
@@ -1090,7 +1094,7 @@ class Handler(BaseHTTPRequestHandler):
     def post(self):
         global dispatch_paused
         if not self.permitted(): return
-        if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered",
+        if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/image/normalize", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered",
                                            "/api/bypass", "/api/passes/revoke", "/api/diagnostics", "/api/barcode/preview",
                                            "/api/studio", "/api/studio/preview", "/api/studio/convert", "/api/qr/calibration",
                                            "/api/queue", "/api/services/restart"):
@@ -1120,6 +1124,76 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,{"displayed":accepted})
             except (ValueError,TypeError):
                 return self.reply(400,{"error":"Invalid draft"})
+        if urlsplit(self.path).path=="/api/image/normalize":
+            # Use a private, short-lived spool; never decode or retain the
+            # original in the web process. The slot covers upload and decode.
+            try:
+                size=int(self.headers.get("Content-Length","0"))
+            except ValueError:
+                return self.reply(400,{"error":"Invalid photo size"})
+            if not 0<size<=MAX_SOURCE_BYTES:
+                return self.reply(413,{"error":"Photo exceeds the 256 MiB intake safety limit"})
+            if self.headers.get("Content-Type","").split(";")[0].strip()!="application/octet-stream":
+                return self.reply(415,{"error":"Binary photo upload required"})
+            if not IMAGE_INTAKE_SLOT.acquire(blocking=False):
+                return self.reply(429,{"error":"The wolf is preparing another photo. Retry shortly."})
+            try:
+                with tempfile.TemporaryDirectory(prefix="fmi-photo-") as temp:
+                    source=Path(temp)/"source"
+                    output=Path(temp)/"normalized"
+                    previous_timeout=self.connection.gettimeout()
+                    try:
+                        self.connection.settimeout(20)
+                        deadline=time.monotonic()+120
+                        remaining=size
+                        with source.open("wb") as stream:
+                            while remaining:
+                                if time.monotonic()>deadline:
+                                    raise TimeoutError()
+                                data=self.rfile.read(min(remaining,1024*1024))
+                                if not data:
+                                    return self.reply(400,{"error":"Photo upload was incomplete"})
+                                stream.write(data)
+                                remaining-=len(data)
+                    finally:
+                        self.connection.settimeout(previous_timeout)
+                    budget=min(MAX_UPLOAD,int(self.conf["max_image_upload_mib"])*1024*1024)
+                    proc=subprocess.Popen([sys.executable,str(ROOT/"image_intake.py"),str(source),str(output),str(budget)],
+                                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+                    try:
+                        result,_=proc.communicate(timeout=100)
+                    except subprocess.TimeoutExpired:
+                        if os.name=="posix":
+                            try:os.killpg(proc.pid,signal.SIGKILL)
+                            except ProcessLookupError:pass
+                        else:proc.kill()
+                        proc.communicate()
+                        return self.reply(408,{"error":"Photo preparation timed out. Retry with a smaller photo."})
+                    if proc.returncode!=0:
+                        return self.reply(400,{"error":"Photo decoder exceeded its safety budget or failed"})
+                    meta=json.loads(result)
+                    if meta.get("error"):
+                        return self.reply(400,{"error":meta["error"]})
+                    if not output.is_file() or not 0<output.stat().st_size<=budget:
+                        return self.reply(400,{"error":"Invalid normalized photo"})
+                    self.send_response(200)
+                    self.send_header("Content-Type","application/octet-stream")
+                    self.send_header("Content-Length",str(output.stat().st_size))
+                    self.send_header("Cache-Control","no-store")
+                    self.send_header("X-Content-Type-Options","nosniff")
+                    self.send_header("X-FMI-Source-Pixels",str(meta["source_pixels"]))
+                    self.send_header("X-FMI-Photo-Scaled","1" if meta["scaled"] else "0")
+                    self.end_headers()
+                    with output.open("rb") as stream:
+                        while chunk:=stream.read(1024*1024):
+                            self.wfile.write(chunk)
+                    return
+            except TimeoutError:
+                return self.reply(408,{"error":"Photo upload timed out"})
+            except (BrokenPipeError,ConnectionResetError):
+                return
+            finally:
+                IMAGE_INTAKE_SLOT.release()
         if urlsplit(self.path).path=="/api/image/prepare":
             # Images are processed in RAM, never persisted until a validated
             # custom receipt is explicitly submitted. The same origin and
