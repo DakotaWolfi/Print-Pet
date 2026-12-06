@@ -3,6 +3,7 @@
 A standalone thermal receipt kiosk for the Orange Pi Zero 3W. The Epson TM-T88VI connects over a dedicated wired network. Visitors open the guest interface over event Wi-Fi, from the e-paper QR or by tapping the ST25DV16K tag.
 
 See the [Creative Playground guide](CREATIVE_PLAYGROUND.md) for Studio tools, draft recovery, sharing and calibration. [Creative Freedom](CREATIVE_FREEDOM.md) covers the two editors and shared image editing. The [Creative Receipts guide](CREATIVE_RECEIPTS.md) covers temporary passes, diagnostics, deployment and rollback.
+The [physical testing and recovery guide](PHYSICAL_TESTING.md) covers Android imports, draft validation, queue management and secured service restarts.
 
 ## Quick start
 
@@ -156,7 +157,7 @@ No administrator access should be attempted using HTTP.
 
 ## Custom receipts and reusable templates
 
-Add an image block and choose a photo to open the editor. Apply the thermal preview to put the edited image on the receipt. Open **Edit image** to return to the original upload during the current browser session. The server accepts PNG, JPEG, WebP, BMP, GIF and TIFF and uses the first page or frame of animated and multi-page files.
+Add an image block and choose a photo to open the editor. Apply the thermal preview to put the edited image on the receipt. Open **Edit image** to return to the original upload during the current browser session. The server accepts PNG, JPEG, WebP, BMP, GIF, TIFF and optionally HEIC and uses the first page or frame of animated and multi-page files.
 
 The **My local templates** section stores templates in the current browser. Export JSON to move them between devices or between HTTP and HTTPS. Templates and the private SQLite history keep the processed PNG and formatting. **Edit / Reprint** opens a historical receipt in the editor using its saved artwork. Treat template exports with the same care as the text or images they contain.
 

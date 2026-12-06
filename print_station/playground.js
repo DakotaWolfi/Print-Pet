@@ -232,35 +232,22 @@ function artGesture(stage){
  for(const type of ['pointercancel','lostpointercapture'])stage.addEventListener(type,event=>end(event,true),true);
 }
 
-function stickerCanvas(commands){
- const canvas=document.createElement('canvas');canvas.width=canvas.height=100;
- const context=canvas.getContext('2d');context.lineWidth=6;context.lineJoin=context.lineCap='round';
- for(const [kind,...coords] of commands){
-  context.globalCompositeOperation=kind.startsWith('white')?'destination-out':'source-over';
-  context.beginPath();
-  if(kind.endsWith('ellipse')){
-   const [x,y,r,b]=coords;context.ellipse((r+x)/2,(b+y)/2,(r-x)/2,(b-y)/2,0,0,Math.PI*2);context.fill();
-  }else{
-   context.moveTo(coords[0],coords[1]);
-   for(let i=2;i<coords.length;i+=2)context.lineTo(coords[i],coords[i+1]);
-   if(kind==='line')context.stroke();else context.fill();
-  }
- }
- return canvas;
-}
-
 function renderStickers(){
  const grid=$('#sticker-grid');grid.replaceChildren();
  const category=$('#sticker-category').value;
  const assets=category==='Stamps'?stampPresets.map(name=>[name,null]):Object.entries(stickerAssets[category]||{});
  for(const [name,art] of assets){
   const button=document.createElement('button');button.type='button';button.className='secondary';
-  const thumb=art?stickerCanvas(art):document.createElement('span');
-  thumb.className='asset-thumb';thumb.setAttribute('aria-hidden','true');if(!art)thumb.textContent='!';
+  const thumb=document.createElement(art?'img':'span');
+  thumb.className='asset-thumb';thumb.setAttribute('aria-hidden','true');
+  if(art){thumb.alt='';thumb.src='data:image/png;base64,'+art.png;}
+  else thumb.textContent=name;
   button.append(thumb,name);
   button.onclick=()=>{
-   if(art)studioNew('sticker',{sticker:name,w:90,h:90});
-   else studioNew('stamp',{text:name,w:Math.min(artwork.width,230),size:20,h:62});
+   if(art){
+    const scale=Math.min(136/art.w,136/art.h);
+    studioNew('sticker',{sticker:name,w:Math.round(art.w*scale),h:Math.round(art.h*scale)});
+   }else studioNew('stamp',{text:name,w:Math.min(artwork.width,230),size:20,h:62});
    $('#sticker-library').close();
   };
   grid.append(button);
@@ -313,6 +300,32 @@ const drafts={};
 let draftDatabase;
 const draftMaxBytes=4*1024*1024;
 
+async function validateDraftArtwork(mode,data,checked){
+ if(mode!=='studio'&&mode!=='custom')return checked;
+ const layers=mode==='studio'?checkedDesign(data).objects:data.lines;
+ if(!Array.isArray(layers))throw Error('The saved draft has no layer list.');
+ if(new Blob([JSON.stringify(mode==='studio'?{design:data}:data)]).size>draftMaxBytes-1024)
+  throw Error('Design exceeds the preview upload limit. Export it as editable JSON.');
+ const current=new Map();
+ async function dimensions(encoded){
+  if(typeof encoded!=='string'||encoded.length<44)throw Error('A saved photo asset is incomplete.');
+  let size=current.get(encoded)||checked.get(encoded);
+  if(!size){
+   const asset=await decodedImage('data:image/png;base64,'+encoded);
+   size=asset.width+'x'+asset.height;
+  }
+  current.set(encoded,size);
+  return size;
+ }
+ for(const layer of layers.filter(item=>item.type==='image')){
+  if(mode==='custom'&&!layer.image&&!layer.mask)continue;
+  if(!layer.image)throw Error('A photo layer is missing its processed image.');
+  const imageSize=await dimensions(layer.image);
+  if(layer.mask&&await dimensions(layer.mask)!==imageSize)throw Error('A saved photo and its transparency mask do not match.');
+ }
+ return current;
+}
+
 function openDrafts(){
  if(!draftDatabase)draftDatabase=new Promise((resolve,reject)=>{
   if(!window.indexedDB){reject(Error('Storage is unavailable'));return}
@@ -362,7 +375,8 @@ async function writeDraft(state){
  state.writing=true;state.dirty=false;
  try{
   const data=draftSnapshot(state.mode);
-  if(new Blob([JSON.stringify(data)]).size>draftMaxBytes)throw Error('Design is too large for draft recovery. Export JSON to keep it.');
+  const checked=await validateDraftArtwork(state.mode,data,state.checked);
+  state.checked=checked;
   const at=Date.now(),revision=state.revision,key=studioId();
   const result=await draftTransaction(state.mode,current=>
    (current?.revision??null)===revision?{data,at,revision:key}:current);
@@ -384,7 +398,7 @@ function scheduleDraft(mode){
 }
 
 function beginDraft(panel){
- const mode=panel.dataset.draftTools,state=drafts[mode]={mode,ready:false,pending:null,dirty:false,revision:null};
+ const mode=panel.dataset.draftTools,state=drafts[mode]={mode,ready:false,pending:null,dirty:false,revision:null,checked:new Map()};
  panel.innerHTML='<p class="small">Drafts are stored in this browser.</p><div class="controls"><button type="button" class="secondary" data-restore hidden>Restore draft</button><button type="button" class="secondary" data-discard hidden>Discard draft</button><button type="button" class="secondary" data-new>Start new design</button></div>';
  state.label=panel.querySelector('p');state.restore=panel.querySelector('[data-restore]');state.discard=panel.querySelector('[data-discard]');
  draftTransaction(mode).then(record=>{
@@ -392,24 +406,34 @@ function beginDraft(panel){
   if(record){displayDraft(state,'A recoverable draft is saved in this browser.');if(panel.closest('details'))panel.closest('details').open=true}
   else if(state.dirty)scheduleDraft(mode);
  }).catch(()=>displayDraft(state,'Draft storage unavailable. Export your design to keep it.'));
- state.restore.onclick=()=>{
-  if(!state.pending)return;
+ state.restore.onclick=async()=>{
+  if(!state.pending||state.restoring)return;
   const data=state.pending.data;
-  state.restoring=true;
+  state.restoring=true;state.restore.disabled=true;state.discard.disabled=true;
+  displayDraft(state,'Checking saved artwork…');
   try{
-   if(mode==='studio')loadStudioDesign(data);
-   else if(mode==='custom')setCustom(data);
+   const checked=await validateDraftArtwork(mode,data,state.checked);
+   if(mode==='studio'){
+    const design=checkedDesign(data);
+    let preview=null;
+    if(design.objects.length){
+     const raster=await api('/api/studio/preview','POST',{design,verify_assets:true});
+     preview={data:raster,image:await decodedImage('data:image/png;base64,'+raster.image)};
+    }
+    loadStudioDesign(design,preview);
+   }else if(mode==='custom')setCustom(data);
    else{
     const form=$('#'+mode);
     for(const [key,value] of Object.entries(data))if(form.elements[key]&&typeof value==='string')form.elements[key].value=value;
     if(mode==='fine')drawFine();else drawCustomFine();
    }
+   state.checked=checked;
    state.pending=null;state.dirty=false;displayDraft(state,'Draft restored from this browser.');
-  }catch(error){displayDraft(state,error.message)}
-  finally{state.restoring=false}
+  }catch(error){displayDraft(state,'Saved draft kept. '+error.message)}
+  finally{state.restoring=false;state.restore.disabled=false;state.discard.disabled=false}
  };
  async function discard(startNew){
-  if(!state.ready&&state.pending)return;
+  if(state.restoring||!state.ready&&state.pending)return;
   clearTimeout(state.timer);state.restoring=true;
   try{
    if(state.ready){
@@ -417,7 +441,7 @@ function beginDraft(panel){
     const removed=await draftTransaction(mode,current=>(current?.revision??null)===state.revision?null:current);
     if(removed){state.pending=removed;state.revision=removed.revision;return displayDraft(state,'A newer draft is available to restore.')}
    }
-   state.pending=null;state.revision=null;state.dirty=false;
+   state.pending=null;state.revision=null;state.dirty=false;state.checked.clear();
    if(startNew){
     if(mode==='studio')loadStudioDesign(studioBlank());
     else if(mode==='custom')setCustom({title:'',lines:[]});
@@ -540,7 +564,9 @@ function nudgeStudio(dx,dy){
 function initPlayground(){
  for(const panel of $all('[data-draft-tools]'))beginDraft(panel);
  new MutationObserver(()=>scheduleDraft('custom')).observe($('#lines'),{childList:true});
- window.addEventListener('pagehide',()=>{for(const state of Object.values(drafts))void writeDraft(state)});
+ const flushDrafts=()=>{for(const state of Object.values(drafts))void writeDraft(state)};
+ window.addEventListener('pagehide',flushDrafts);
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)flushDrafts()});
  $('#studio-tool').onchange=()=>{
   const tool=$('#studio-tool').value;
   $('#studio-brush-size').hidden=!fieldTools.has(tool);
@@ -550,6 +576,8 @@ function initPlayground(){
  artGesture($('#studio-stage'));
  $('#studio-select-all').onclick=selectAllStudio;
  $('#studio-deselect').onclick=()=>selectStudio(null);
+ $('#studio-multi').onchange=()=>studioLayers();
+ $('#studio-exit-select').onclick=()=>{$('#studio-multi').checked=false;selectStudio(null)};
  $('#studio-group').onclick=()=>groupStudio();
  $('#studio-ungroup').onclick=()=>groupStudio(true);
  $('#studio-member').onclick=()=>{if(selected)selectStudio(selected,false,true)};
@@ -557,11 +585,28 @@ function initPlayground(){
   const items=selectedLayers();if(items.length)replaceSelectedLayers(items.map(item=>({...item,[prop]:!items.every(layer=>layer[prop])})));
  };
  $('#studio-arrange').onchange=event=>{if(event.target.value)arrangeStudio(event.target.value);event.target.value=''};
- const focus=$('#studio-focus'),page=$('#page-studio');
+ const focus=$('#studio-focus'),page=$('#page-studio'),panel=$('#studio-focus-panel');
+ let focusedScroll=null;
+ panel.onclick=()=>{
+  const open=page.classList.toggle('studio-panel-open');
+  panel.setAttribute('aria-expanded',open);
+ };
  const changeFocus=enabled=>{
-  studioOptions.focusBase=enabled?studioStage.scaleX()/studioOptions.zoom:undefined;
-  page.classList.toggle('studio-focus',enabled);
+  if(enabled){
+   focusedScroll=window.scrollY;
+   studioOptions.focusBase=studioStage.scaleX()/studioOptions.zoom;
+  }
+  page.classList.remove('studio-panel-open');panel.setAttribute('aria-expanded','false');
+  page.classList.toggle('studio-focus',enabled);panel.hidden=!enabled;
   focus.textContent=enabled?'Exit fullscreen':'Fullscreen';focus.setAttribute('aria-pressed',enabled);
+  if(!enabled){
+   const holdScale=studioOptions.focusBase;
+   requestAnimationFrame(()=>{
+    if(!page.classList.contains('studio-focus')&&studioOptions.focusBase===holdScale){
+     sizeStudio();window.scrollTo(0,focusedScroll);
+    }
+   });
+  }
  };
  let lastTouchFocus=-Infinity;
  focus.addEventListener('pointerup',event=>{

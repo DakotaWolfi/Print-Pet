@@ -50,6 +50,22 @@ class PlaygroundTests(unittest.TestCase):
             self.assertGreater(len(studio.encode(raster,mode)),raster.height)
         self.assertNotIn("http", json.dumps(studio.playground_art.STICKERS))
 
+    def test_curated_stickers_have_binary_ink_and_real_transparency(self):
+        art = studio.playground_art
+        self.assertGreaterEqual(len(art.BITMAPS), 18)
+        for name in art.BITMAPS:
+            with self.subTest(name=name):
+                image = art.artwork_tile({"type":"sticker", "sticker":name, "w":136, "h":112})
+                colors = {color for _,color in image.getcolors()}
+                self.assertIn((0,0,0,255), colors)
+                self.assertIn((255,255,255,0), colors)
+                self.assertTrue(all(color[3] in (0,255) and color[0] in (0,255) for color in colors))
+        sticker = dict(obj("sticker", "hacker", 100, 125, 130, 100, sticker="Hacker wolf"), rotation=90)
+        clean, bitmap = studio.compose(design(sticker), app.DEFAULT)
+        for mode in ("modern", "legacy"):
+            self.assertTrue(studio.encode(bitmap, mode))
+            self.assertEqual(clean["objects"][0]["sticker"],"Hacker wolf")
+
     def test_all_calibration_modes_and_data_matrix_advice(self):
         charts = [{"chart":name} for name in ("image","thermal","ruler")]
         charts += [{"chart":"barcode","format":kind,"modules":[2,3]} for kind in calibration.BARCODE_NAMES]

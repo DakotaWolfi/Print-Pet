@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """FMI Print Station: lightweight LAN/public receipt kiosk, Python standard library."""
 import copy
+from contextlib import contextmanager
 import base64
 import hmac
 import hashlib
@@ -19,6 +20,14 @@ import socket
 import subprocess
 import threading
 import time
+import sys
+
+# Optional isolated decoder and matching Pillow. Existing deployments keep
+# their system Pillow until the administrator installs the HEIF wheels.
+heif_packages = Path(__file__).resolve().parent / ".venv" / "heif"
+if heif_packages.is_dir():
+    sys.path.insert(0, str(heif_packages))
+
 import receipt_store
 import challenge
 import graphics
@@ -28,6 +37,7 @@ import printer_status
 import receipt_layout
 import studio_layout
 import calibration as calibration_chart
+import station_services
 from PIL import Image
 from draft_reaction import submit as react_to_draft
 from image_prepare import prepare_receipt_image, MAX_UPLOAD
@@ -77,6 +87,10 @@ history = {}
 last_job_at = 0.0
 statistics = {"queued": 0, "printed": 0, "failed": 0}
 printing_now = False
+dispatch = threading.Condition(lock)
+dispatch_paused = False
+active_job = None
+rendering_jobs = {}
 public_counts = {}
 pet_cache = (0.0, "idle")
 
@@ -577,11 +591,21 @@ def mark_printer_uncertain():
 def clear_printer_uncertain():
     PRINTER_RECOVERY_PATH.unlink(missing_ok=True)
 
+@contextmanager
+def print_wire():
+    if not printer.wire.acquire(timeout=8):
+        raise TimeoutError("Printer connection is held by another operation. No print bytes were sent.")
+    try:
+        yield
+    finally:
+        printer.wire.release()
+
+
 def send_printer(data, conf):
     if conf["dry_run"]:
         LOG.info("DRY RUN: rendered %d print bytes", len(data))
         return None
-    with printer.wire:
+    with print_wire():
         if printer_recovery_required():
             raise printer_status.PrinterError("recovery_required")
         raw = b"\x1b@\x1dP" + bytes([graphics.DPI, graphics.DPI])
@@ -611,9 +635,11 @@ def send_printer(data, conf):
             # Persist before the first print byte. No fallback or retry after
             # a failed or interrupted send; require printer power-cycle.
             mark_printer_uncertain()
+            sent_at = time.monotonic()
             conn.sendall(raw)
             if confirm:
-                printer_status.confirm_process(conn, tag, timeout=print_budget)
+                remaining = max(1, print_budget - (time.monotonic() - sent_at))
+                printer_status.confirm_process(conn, tag, timeout=remaining)
             clear_printer_uncertain()
             printer.print_submitted(confirm)
             return confirm
@@ -651,7 +677,7 @@ def printer_snapshot(conf, refresh=False, full=False):
 def printer_poll(conf):
     while True:
         try:
-            if jobs.empty() and not printing_now:
+            if not printing_now:
                 printer_snapshot(conf.copy(), refresh=True)
         except Exception:
             LOG.exception("Printer status refresh failed")
@@ -713,39 +739,142 @@ def public_config(conf):
             "pass_max_prints", "pass_duration_minutes")
     return {key: conf.get(key) for key in keys}
 
+def job_summary(entry):
+    job_id, _, conf = entry
+    return {"id": job_id, "category": conf.get("stats_category", "receipt"),
+            "created": conf.get("submitted_at", 0), "copies": conf.get("batch_copies", 1),
+            "paper_mm": conf.get("paper_mm", 0)}
+
+
+def current_queue():
+    with dispatch:
+        with jobs.mutex:
+            waiting = [dict(job_summary(entry), state="waiting", position=position)
+                       for position, entry in enumerate(jobs.queue, 1)]
+        active = dict(active_job) if active_job else None
+        if active:
+            active["duration"] = round(time.monotonic()-active.pop("started"))
+            active["phase"] = ("Sending or awaiting printer response" if printer_recovery_required()
+                               else "Checking printer connection or recording result")
+        return {"paused": dispatch_paused, "recovery_required": not active and printer_recovery_required(),
+                "printer": printer.data.get("connection", "unknown"),
+                "active": active, "waiting": waiting, "rendering": list(rendering_jobs.values()),
+                "results": receipt_store.queue_results()}
+
+
+def manage_queue(payload):
+    global dispatch_paused
+    action = payload.get("action")
+    if action not in ("pause", "resume", "cancel", "clear_waiting", "clear_results"):
+        raise ValueError("Unknown queue action")
+    with dispatch:
+        if action in ("pause", "resume"):
+            dispatch_paused = action == "pause"
+            dispatch.notify_all()
+            return {"paused": dispatch_paused}
+        if action == "clear_results":
+            receipt_store.dismiss_queue_results()
+            return {"cleared": True}
+        ident = payload.get("id")
+        if action == "cancel" and (type(ident) is not int or not 0 < ident < 2**63):
+            raise ValueError("Invalid job ID")
+        with jobs.mutex:
+            wanted = [entry[0] for entry in jobs.queue if action == "clear_waiting" or entry[0] == ident]
+        cancelled = set(receipt_store.cancel_queue(wanted)) if wanted else set()
+        # Worker, additions and cancellations all acquire dispatch before
+        # touching Queue; a cancellation cannot race the claim of a job.
+        if cancelled:
+            with jobs.mutex:
+                kept = [entry for entry in jobs.queue if entry[0] not in cancelled]
+                jobs.queue.clear()
+                jobs.queue.extend(kept)
+            for _ in cancelled:
+                jobs.task_done()
+        return {"cancelled": sorted(cancelled)}
+
+
+def safe_pet_report(kind):
+    try:
+        pet_report(kind)
+    except Exception:
+        LOG.exception("Optional print activity could not be recorded")
+
+
+def work_one():
+    global printing_now, active_job
+    with dispatch:
+        dispatch.wait_for(lambda: not dispatch_paused and not jobs.empty() and
+                          not printer_recovery_required(), timeout=.5)
+        if dispatch_paused or printer_recovery_required():
+            return
+        try:
+            entry = jobs.get_nowait()
+        except queue.Empty:
+            return
+        job_id, raw, print_conf = entry
+        active_job = dict(job_summary(entry), state="printing", started=time.monotonic())
+        printing_now = True
+    try:
+        receipt_store.mark_dispatched(job_id)
+        safe_pet_report("printing")
+        status = printer_snapshot(print_conf, refresh=True)
+        if status["connection"] in printer_status.CONDITIONS:
+            raise printer_status.PrinterError(status["connection"])
+        confirmed = send_printer(raw, print_conf)
+        category = None if print_conf["dry_run"] else print_conf.get("stats_category")
+        paper_mm = print_conf.get("paper_mm", 0)
+        receipt_store.complete(job_id, True, confirmed=confirmed, category=category, paper_mm=paper_mm)
+        with lock:
+            if category:
+                copies, paper = public_counts.get(category, (0, 0))
+                public_counts[category] = (copies+1, paper+paper_mm)
+            statistics["printed"] += 1
+        safe_pet_report("printed")
+    except Exception as exc:
+        LOG.exception("Print failed")
+        reason = "Transfer outcome uncertain. Power-cycle the Epson and check the print." if printer_recovery_required() else str(exc)
+        try:
+            receipt_store.complete(job_id, False, reason)
+        except Exception:
+            LOG.exception("Could not record failed job")
+        with lock:
+            statistics["failed"] += 1
+        safe_pet_report("error")
+    finally:
+        with dispatch:
+            printing_now = False
+            active_job = None
+            jobs.task_done()
+            dispatch.notify_all()
+
+
 def worker():
     while True:
-        entry = jobs.get()
-        job_id, raw, print_conf = entry
-        global printing_now
-        with lock:
-            printing_now = True
-        pet_report("printing")
+        work_one()
+
+
+def restart_services(payload):
+    global dispatch_paused
+    target = payload.get("target")
+    station_services.units_for(target)
+    if set(payload) - {"target", "interrupt"} or type(payload.get("interrupt", False)) is not bool:
+        raise ValueError("Invalid restart request")
+    with dispatch:
+        if target in ("all", "station") and printing_now and payload.get("interrupt") is not True:
+            raise PrintInterruption("An active transfer may still print from the Epson buffer. Confirm to restart.")
+        previous = dispatch_paused
+        if target in ("all", "station"):
+            dispatch_paused = True
         try:
-            status = printer_snapshot(print_conf, refresh=True)
-            if status["connection"] in printer_status.CONDITIONS:
-                raise printer_status.PrinterError(status["connection"])
-            confirmed = send_printer(raw, print_conf)
-            pet_report("printed")
-            category = None if print_conf["dry_run"] else print_conf.get("stats_category")
-            paper_mm = print_conf.get("paper_mm", 0)
-            receipt_store.complete(job_id, True, confirmed=confirmed, category=category, paper_mm=paper_mm)
-            with lock:
-                if category:
-                    copies, paper = public_counts.get(category, (0, 0))
-                    public_counts[category] = (copies+1, paper+paper_mm)
-                statistics["printed"] += 1
-        except Exception as exc:
-            pet_report("error")
-            LOG.exception("Print failed")
-            try: receipt_store.complete(job_id, False, str(exc))
-            except Exception: LOG.exception("Could not record failed job")
-            with lock:
-                statistics["failed"] += 1
-        finally:
-            with lock:
-                printing_now = False
-            jobs.task_done()
+            station_services.restart(target)
+        except Exception:
+            dispatch_paused = previous
+            dispatch.notify_all()
+            raise
+
+
+class PrintInterruption(RuntimeError):
+    pass
 
 HTML = """<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta charset="utf-8"><title>FMI Print Station</title>
@@ -821,7 +950,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/fines", "/custom", "/studio", "/history", "/settings"):
             pet_report("web")
             self.reply(200, (ROOT / "index.html").read_text(encoding="utf-8"), "text/html")
-        elif path in ("/creative.js", "/studio.js", "/playground.js", "/crop.js", "/vendor/konva-10.13.0.min.js",
+        elif path in ("/creative.js", "/studio.js", "/playground.js", "/station_admin.js", "/crop.js", "/vendor/konva-10.13.0.min.js",
                       "/vendor/sortable-1.15.7.min.js"):
             self.reply(200, (ROOT / path[1:]).read_text(encoding="utf-8"), "application/javascript",
                        cache="public, max-age=31536000, immutable" if path.startswith("/vendor/") else "no-cache")
@@ -840,6 +969,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+        elif path in ("/api/queue", "/api/services"):
+            if not self.require_secure_admin(): return
+            if not admin_allowed(self):
+                return self.reply(403, {"error": "Admin token required"})
+            self.reply(200, current_queue() if path == "/api/queue" else station_services.health())
         elif path == "/api/history":
             if not self.require_secure_admin(): return
             if not admin_allowed(self):
@@ -879,7 +1013,7 @@ class Handler(BaseHTTPRequestHandler):
                 totals = dict(public_counts)
             state = printer_snapshot(self.conf)
             connection = state["connection"]
-            if printing_now and connection not in printer_status.CONDITIONS:
+            if printing_now and (connection == "recovery_required" or connection not in printer_status.CONDITIONS):
                 connection = "busy"
             pet_mode, pet_message = pet_state(connection, state.get("paper_near_end")) if self.conf["pet_personality"] else ("", "")
             self.reply(200, {"station": self.conf["station_name"], "queue": jobs.qsize(),
@@ -895,7 +1029,7 @@ class Handler(BaseHTTPRequestHandler):
                              "pet_state": pet_mode, "pet_message": pet_message,
                              "admin_print": self.admin_transport() and admin_allowed(self),
                              "printing": printing_now,
-                             "printer_recovery_required": printer_recovery_required(),
+                             "printer_recovery_required": not printing_now and printer_recovery_required(),
                              "nfc_url": guest_access.guest_url(self.conf) if self.conf.get("nfc_url") else self.conf["public_base_url"],
                              "challenge_enabled": self.conf["challenge_enabled"],
                              "image_settings": {k: self.conf[k] for k in IMAGE_SETTINGS},
@@ -910,8 +1044,8 @@ class Handler(BaseHTTPRequestHandler):
                                                  "dpi": graphics.DPI}})
         else: self.reply(404, {"error": "Not found"})
     def diagnostics(self, refresh=False):
-        if refresh and (printing_now or not jobs.empty()):
-            return {**printer_snapshot(self.conf), "connection": "busy",
+        if printing_now:
+            return {**printer.data, "connection": "busy", "recovery_required": False,
                     "graphics_mode": self.conf["graphics_mode"]}
         state = (printer.data if self.conf["dry_run"] and printer.checked and not refresh else
                  printer_snapshot(self.conf, refresh=refresh, full=refresh))
@@ -954,10 +1088,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500, {"error": "Print Pet encountered a problem. Try again."})
 
     def post(self):
+        global dispatch_paused
         if not self.permitted(): return
         if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered",
                                            "/api/bypass", "/api/passes/revoke", "/api/diagnostics", "/api/barcode/preview",
-                                           "/api/studio", "/api/studio/preview", "/api/studio/convert", "/api/qr/calibration"):
+                                           "/api/studio", "/api/studio/preview", "/api/studio/convert", "/api/qr/calibration",
+                                           "/api/queue", "/api/services/restart"):
             return self.reply(404, {"error": "Not found"})
         # Same-origin check prevents common cross-site drive-by printing.
         origin = self.headers.get("Origin")
@@ -1024,14 +1160,24 @@ class Handler(BaseHTTPRequestHandler):
                         width = min(width, self.conf["image_width_dots"])
                     if self.conf["pet_personality"]:
                         pet_report("receiving")
-                    image = prepare_receipt_image(self.rfile.read(size), brightness=brightness, width=width,
+                    previous_timeout = self.connection.gettimeout()
+                    try:
+                        self.connection.settimeout(20)
+                        source = self.rfile.read(size)
+                    finally:
+                        self.connection.settimeout(previous_timeout)
+                    if len(source) != size:
+                        return self.reply(400, {"error": "The photo upload was incomplete. Select the photo again."})
+                    image = prepare_receipt_image(source, brightness=brightness, width=width,
                                                   options=options, mode=self.conf["graphics_mode"])
                 finally:
                     IMAGE_PREPARE_SLOTS.release()
                 return self.reply(200,image)
             except ValueError as exc:
                 return self.reply(400,{"code":"invalid_image","error":str(exc)})
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            except TimeoutError:
+                return self.reply(408, {"error": "Photo upload timed out. Try again on the station network."})
+            except (BrokenPipeError, ConnectionResetError):
                 return
             except Exception:
                 LOG.exception("Image conversion failed")
@@ -1068,7 +1214,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(429, {"error": "Preview renderer is busy. Try again."})
                 try:
                     if path == "/api/studio/preview":
-                        data = studio_layout.compose(payload.get("design"), self.conf.copy(), preview=True)
+                        data = studio_layout.compose(payload.get("design"), self.conf.copy(), preview=True,
+                                                     verify_assets=payload.get("verify_assets") is True)
                     else:
                         conf = self.conf.copy()
                         receipt = validate_custom(payload, conf)
@@ -1102,10 +1249,24 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     IMAGE_PREPARE_SLOTS.release()
             if path in ("/api/settings", "/api/logo", "/api/logo/remove", "/api/probe",
-                        "/api/printer/recovered", "/api/diagnostics", "/api/bypass", "/api/passes/revoke"):
+                        "/api/printer/recovered", "/api/diagnostics", "/api/bypass", "/api/passes/revoke",
+                        "/api/queue", "/api/services/restart"):
                 if not self.require_secure_admin(): return
                 if not admin_allowed(self):
                     return self.reply(403, {"error": "Admin token required"})
+                if path == "/api/queue":
+                    result = manage_queue(payload)
+                    if payload.get("action") == "cancel" and not result["cancelled"]:
+                        return self.reply(409, {"error": "Only a job still waiting can be cancelled."})
+                    return self.reply(200, result)
+                if path == "/api/services/restart":
+                    try:
+                        restart_services(payload)
+                    except PrintInterruption as exc:
+                        return self.reply(409, {"code": "active_transfer", "error": str(exc)})
+                    except RuntimeError as exc:
+                        return self.reply(503, {"error": str(exc)})
+                    return self.reply(202, {"message": "systemd accepted the restart request."})
                 if path == "/api/bypass":
                     return self.issue_pass(payload)
                 if path == "/api/passes/revoke":
@@ -1116,13 +1277,21 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(404, {"error": "Pass not found"})
                     return self.reply(200, {"message": "Pass revoked"})
                 if path == "/api/printer/recovered":
-                    with lock:
-                        if printing_now or not jobs.empty() or not printer.wire.acquire(blocking=False):
-                            return self.reply(409, {"code": "printer_busy", "error": "Wait for the printer queue to settle"})
-                        clear_printer_uncertain()
-                        printer.checked = 0
-                        printer.data = {**printer.data, "connection": "unknown"}
-                    return self.reply(200, {"message": "Printer recovery acknowledged; printing re-enabled"})
+                    with dispatch:
+                        if printing_now or not printer.wire.acquire(blocking=False):
+                            return self.reply(409, {"code": "printer_busy", "error": "Wait for the active printer connection to close."})
+                        try:
+                            clear_printer_uncertain()
+                            printer.checked = 0
+                            printer.data = {**printer.data, "connection": "unknown"}
+                            if not jobs.empty():
+                                dispatch_paused = True
+                        finally:
+                            printer.wire.release()
+                        dispatch.notify_all()
+                    message = ("Printer recovery acknowledged. Review waiting jobs and resume dispatch."
+                               if dispatch_paused else "Printer recovery acknowledged. New prints are enabled.")
+                    return self.reply(200, {"message": message})
                 if path in ("/api/probe", "/api/diagnostics"):
                     data = self.diagnostics(refresh=True)
                     if path == "/api/probe" and data["connection"] in printer_status.CONDITIONS:
@@ -1226,13 +1395,20 @@ class Handler(BaseHTTPRequestHandler):
                 copies = 1
             studio = path == "/api/studio" or calibration
             paper_dots = 0
+            conf["batch_copies"] = copies
+            conf["submitted_at"] = int(time.time())
             kind = "custom" if path == "/api/custom" or studio else "fine"
             if kind == "custom":
                 if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
                     return self.reply(429, {"error": "Receipt renderer busy. Try again shortly."})
+                render_id = secrets.token_hex(4)
+                with lock:
+                    rendering_jobs[render_id] = {"id": render_id, "state": "rendering", "created": conf["submitted_at"],
+                                                 "category": "calibration" if calibration else "meme" if studio else "receipt",
+                                                 "copies": copies}
                 try:
                     if self.conf["pet_personality"]:
-                        pet_report("processing")
+                        safe_pet_report("processing")
                     if studio:
                         document = calibration_chart.make_chart(payload, conf) if calibration else payload.get("design")
                         design, bitmap = studio_layout.compose(document, conf)
@@ -1252,6 +1428,8 @@ class Handler(BaseHTTPRequestHandler):
                     code = "invalid_image" if "PNG" in str(exc) or "Image" in str(exc) else "invalid_receipt"
                     return self.reply(400, {"code": code, "error": str(exc)})
                 finally:
+                    with lock:
+                        rendering_jobs.pop(render_id, None)
                     IMAGE_PREPARE_SLOTS.release()
             else:
                 name = str(payload.get("name", "")).strip()
@@ -1301,6 +1479,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             conf["paper_mm"] = round(paper_dots*25.4/graphics.DPI)+allowance
             batch = []
+            batch_paper = {}
 
             def finalize(job_id, receipt):
                 job_conf = conf
@@ -1315,6 +1494,7 @@ class Handler(BaseHTTPRequestHandler):
                 if guest_code and len(batch) == copies-1:
                     challenge.rotate_display_code(secret)
                 batch.append((job_id, wire, job_conf))
+                batch_paper[job_id] = job_conf["paper_mm"]
                 return kind == "fine"
 
             with lock:
@@ -1337,13 +1517,15 @@ class Handler(BaseHTTPRequestHandler):
                 if jobs.qsize()+copies > capacity:
                     return self.reply(503, {"code": "queue_full", "error": "Printer queue full. Try again shortly."})
                 ids = receipt_store.record_many(kind, receipt, copies, source_ip=ip, user_agent=self.headers.get("User-Agent", ""),
-                                                token=pass_value if pass_value and not nfc_owner else None, finalize=finalize)
+                                                token=pass_value if pass_value and not nfc_owner else None, finalize=finalize,
+                                                queue_metadata=lambda ident: (conf["stats_category"], batch_paper[ident]))
                 for entry in batch:
                     jobs.put_nowait(entry)
                 if not nfc_owner:
                     history[ip] = recent + [now]*copies
                     last_job_at = now
                 statistics["queued"] += copies
+                dispatch.notify_all()
             if not nfc_owner:
                 try:
                     for job_id in ids:

@@ -265,6 +265,130 @@ class PassHTTPTests(unittest.TestCase):
         self.assertEqual(public["counts"],{"successful":2,"memes":2,"receipts":0,"awoo":0,"estimated_paper_mm":140})
         self.assertNotIn("Friendly fluff",json.dumps(public))
 
+    def test_queue_controls_are_https_admin_only_and_keep_private_history(self):
+        token = self.issue()["token"]
+        self.assertEqual(self.request("/api/queue")[0], 403)
+        self.assertEqual(self.request("/api/queue", {"action": "clear_waiting"})[0], 403)
+        self.enterContext(patch.object(app, "dispatch_paused", False))
+        self.assertEqual(self.request("/api/queue", {"action": "pause"}, admin=True)[1], {"paused": True})
+        accepted = self.request("/api/print", {**self.fine, "copies": 3, "print_pass": token})[1]["ids"]
+        view = self.request("/api/queue", admin=True)[1]
+        self.assertEqual([entry["position"] for entry in view["waiting"]], [1, 2, 3])
+        self.assertNotIn(self.fine["message"], json.dumps(view))
+        status, _ = self.request("/api/queue", {"action": "cancel", "id": accepted[1]}, admin=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(receipt_store.passes()[0]["remaining"], 1)
+        self.assertEqual(self.request("/api/queue", {"action": "cancel", "id": accepted[1]}, admin=True)[0], 409)
+        view = self.request("/api/queue", admin=True)[1]
+        self.assertEqual(view["results"][0]["state"], "cancelled")
+        self.assertEqual(view["waiting"][0]["copies"], 3)
+        self.assertEqual(self.request("/api/queue", {"action": "clear_waiting"}, admin=True)[1]["cancelled"],
+                         [accepted[0], accepted[2]])
+        self.assertEqual(receipt_store.passes()[0]["remaining"], 3)
+        self.assertEqual(app.jobs.unfinished_tasks, 0)
+        self.request("/api/queue", {"action": "clear_results"}, admin=True)
+        self.assertEqual(self.request("/api/queue", admin=True)[1]["results"], [])
+        self.assertEqual(len(receipt_store.list_jobs()), 3)
+        self.assertEqual(self.request("/api/queue", {"action": "resume"}, admin=True)[1], {"paused": False})
+
+    def test_active_calibration_transfer_failure_releases_busy_and_recovery_releases_wire(self):
+        self.enterContext(patch.object(app, "dispatch_paused", False))
+        self.enterContext(patch.object(app, "printer", app.printer_status.Monitor()))
+        self.conf["dry_run"] = False
+        with patch.object(app, "printer_snapshot", return_value={"connection": "ready"}):
+            self.assertEqual(self.request("/api/qr/calibration", {"chart": "thermal"}, admin=True)[0], 202)
+            failure = RuntimeError("Simulated optional telemetry failure")
+            def uncertain(*args):
+                app.mark_printer_uncertain()
+                raise TimeoutError("Simulated Epson confirmation timeout")
+            with patch.object(app, "send_printer", side_effect=uncertain) as send,                  patch.object(app, "pet_report", side_effect=failure):
+                app.work_one()
+                send.assert_called_once()
+            self.assertFalse(app.printing_now)
+            self.assertEqual(app.jobs.unfinished_tasks, 0)
+            self.assertTrue(app.printer_recovery_required())
+            self.assertIn("outcome uncertain", self.request("/api/queue", admin=True)[1]["results"][0]["error"])
+            self.assertEqual(self.request("/api/printer/recovered", {}, admin=True)[0], 200)
+            self.assertFalse(app.printer_recovery_required())
+            with patch.object(app, "connect_printer", side_effect=AssertionError("Wire leaked")):
+                self.assertTrue(app.printer.wire.acquire(timeout=.2))
+                app.printer.wire.release()
+            self.assertEqual(self.request("/api/qr/calibration", {"chart": "ruler"}, admin=True)[0], 202)
+            with patch.object(app, "send_printer", return_value=True) as send:
+                app.work_one()
+                send.assert_called_once()
+            self.assertEqual(self.request("/api/queue", admin=True)[1]["results"][0]["state"], "completed")
+
+    def test_queue_claim_wins_race_against_cancellation_and_only_waiting_is_refunded(self):
+        token = self.issue()["token"]
+        self.enterContext(patch.object(app, "dispatch_paused", True))
+        ids = self.request("/api/print", {**self.fine, "copies": 2, "print_pass": token})[1]["ids"]
+        started, finish = threading.Event(), threading.Event()
+        def transfer(*args):
+            started.set()
+            if not finish.wait(3):
+                raise TimeoutError("Test did not release the transfer")
+            return True
+        with patch.object(app, "send_printer", side_effect=transfer):
+            app.work_one()
+            self.assertFalse(started.is_set())
+            self.request("/api/queue", {"action": "resume"}, admin=True)
+            runner = threading.Thread(target=app.work_one)
+            runner.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.request("/api/queue", admin=True)[1]["active"]["id"], ids[0])
+                self.assertEqual(self.request("/api/queue", {"action": "cancel", "id": ids[0]}, admin=True)[0], 409)
+                self.assertEqual(self.request("/api/queue", {"action": "clear_waiting"}, admin=True)[1]["cancelled"], ids[1:])
+                self.assertEqual(receipt_store.passes()[0]["remaining"], 2)
+            finally:
+                finish.set()
+                runner.join(3)
+        self.assertFalse(runner.is_alive())
+        self.assertEqual(app.jobs.unfinished_tasks, 0)
+
+    def test_restart_allowlist_and_active_print_confirmation(self):
+        self.enterContext(patch.object(app, "dispatch_paused", False))
+        self.enterContext(patch.object(app, "printing_now", True))
+        with patch.object(app.station_services, "restart") as restart:
+            path = "/api/services/restart"
+            self.assertEqual(self.request("/api/services")[0], 403)
+            self.assertEqual(self.request(path, {"target": "station"})[0], 403)
+            self.assertEqual(self.request(path, {"target": "sshd.service"}, admin=True)[0], 400)
+            self.assertEqual(self.request(path, {"target": ["station"]}, admin=True)[0], 400)
+            self.assertEqual(self.request(path, {"target": "all"}, admin=True)[1]["code"], "active_transfer")
+            restart.assert_not_called()
+            self.assertEqual(self.request(path, {"target": "display"}, admin=True)[0], 202)
+            self.assertFalse(app.dispatch_paused)
+            self.assertEqual(self.request(path, {"target": "station", "interrupt": True}, admin=True)[0], 202)
+            self.assertTrue(app.dispatch_paused)
+            self.assertEqual([call.args[0] for call in restart.call_args_list], ["display", "station"])
+
+    def test_service_restart_never_passes_request_data_as_a_command_or_unit(self):
+        manager = app.station_services
+        with patch.object(manager, "POLICY") as policy, patch.object(manager.subprocess, "run") as run:
+            policy.is_file.return_value = True
+            manager.restart("nfc")
+            self.assertEqual(run.call_args.args[0], [manager.SYSTEMCTL, "--no-ask-password", "--no-block",
+                                                    "restart", "fmi-print-nfc.service"])
+            self.assertTrue(run.call_args.kwargs["check"])
+            for invalid in ("--user", "fmi-print-display.service", "x; shutdown", {}, None):
+                with self.assertRaises(ValueError):
+                    manager.restart(invalid)
+            run.assert_called_once()
+
+    def test_startup_settles_waiting_and_interrupted_transfers_without_reprinting(self):
+        token = self.issue()["token"]
+        ids = self.request("/api/print", {**self.fine, "copies": 3, "print_pass": token})[1]["ids"]
+        receipt_store.mark_dispatched(ids[0])
+        app.mark_printer_uncertain()
+        receipt_store.abandon_interrupted_jobs()
+        receipt_store.abandon_interrupted_jobs()
+        states = {job["id"]: job["state"] for job in receipt_store.queue_results()}
+        self.assertEqual(states, {ids[0]: "failed", ids[1]: "cancelled", ids[2]: "cancelled"})
+        self.assertEqual(receipt_store.passes()[0]["remaining"], 2)
+        self.assertTrue(app.printer_recovery_required())
+
     def test_printer_unavailability_is_json_and_does_not_debit(self):
         token = self.issue()["token"]
         for condition in ("printer_unreachable", "cover_open", "paper_empty", "recovery_required"):

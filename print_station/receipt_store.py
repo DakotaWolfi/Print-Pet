@@ -99,7 +99,7 @@ def record(kind, payload, source_ip="", user_agent="", token=None, finalize=None
     return record_many(kind, payload, 1, source_ip, user_agent, token, finalize)[0]
 
 
-def record_many(kind, payload, copies, source_ip="", user_agent="", token=None, finalize=None):
+def record_many(kind, payload, copies, source_ip="", user_agent="", token=None, finalize=None, *, queue_metadata=None):
     """Reserve all physical copies and their audit rows together."""
     with transaction() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -107,6 +107,8 @@ def record_many(kind, payload, copies, source_ip="", user_agent="", token=None, 
             print_pass.consume(db, token, copies=copies)
         result = []
         encoded = encode(payload)
+        if queue_metadata is not None:
+            create_queue_metadata(db)
         for _ in range(copies):
             cursor = db.execute("INSERT INTO receipts(created,kind,payload,state,source_ip,user_agent) VALUES(?,?,?,?,?,?)",
                                 (int(time.time()), kind, encoded, "queued", str(source_ip)[:64], str(user_agent)[:180]))
@@ -114,6 +116,10 @@ def record_many(kind, payload, copies, source_ip="", user_agent="", token=None, 
             if finalize is not None:
                 if finalize(ident, payload) is not False:
                     db.execute("UPDATE receipts SET payload=? WHERE id=?", (encode(payload), ident))
+            if queue_metadata is not None:
+                category, paper_mm = queue_metadata(ident)
+                db.execute("INSERT INTO dispatch_jobs(id, category, copies, paper_mm, pass_hash) VALUES(?,?,?,?,?)",
+                           (ident, category, copies, paper_mm, print_pass.digest(token) if token is not None else None))
             result.append(ident)
         return result
 
@@ -140,12 +146,70 @@ def revoke_pass(ident):
         return db.execute("UPDATE print_passes SET revoked=1 WHERE id=?", (ident,)).rowcount == 1
 
 
-def abandon_interrupted_jobs():
-    # Queue contents were in RAM. A job may already have reached the printer,
-    # so never replay it or automatically credit a pass after a restart.
+def create_queue_metadata(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS dispatch_jobs (
+        id INTEGER PRIMARY KEY REFERENCES receipts(id), category TEXT, copies INTEGER, paper_mm INTEGER,
+        pass_hash BLOB, dispatched INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0,
+        dismissed INTEGER NOT NULL DEFAULT 0)""")
+
+
+def mark_dispatched(job_id):
     with transaction() as db:
-        db.execute("UPDATE receipts SET state='failed', finished=?, error=? WHERE state='queued'",
-                   (int(time.time()), "Service restarted before the print outcome could be recorded"))
+        create_queue_metadata(db)
+        db.execute("UPDATE dispatch_jobs SET dispatched=1, pass_hash=NULL WHERE id=?", (job_id,))
+
+
+def cancel_waiting(db, ids, reason):
+    now = time.time()
+    cancelled = []
+    for ident in ids:
+        row = db.execute("""SELECT pass_hash FROM dispatch_jobs JOIN receipts USING(id)
+                            WHERE id=? AND state='queued' AND dispatched=0""", (ident,)).fetchone()
+        if row is None:
+            continue
+        db.execute("UPDATE receipts SET finished=?,state='failed',error=? WHERE id=?", (int(now), reason, ident))
+        db.execute("UPDATE dispatch_jobs SET cancelled=1,pass_hash=NULL WHERE id=?", (ident,))
+        if row["pass_hash"] is not None:
+            db.execute("""UPDATE print_passes SET remaining=MIN(maximum,remaining+1)
+                          WHERE token_hash=? AND revoked=0 AND (expires=0 OR expires>?)""", (row["pass_hash"], now))
+        cancelled.append(ident)
+    return cancelled
+
+
+def cancel_queue(ids):
+    with transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        create_queue_metadata(db)
+        return cancel_waiting(db, ids, "Cancelled before dispatch by administrator")
+
+
+def queue_results():
+    with transaction() as db:
+        create_queue_metadata(db)
+        items = db.execute("""SELECT id,created,category,copies,paper_mm,state,error,cancelled
+                              FROM dispatch_jobs JOIN receipts USING(id)
+                              WHERE dismissed=0 AND state!='queued' ORDER BY id DESC LIMIT 60""")
+        return [{**dict(row), "state": "cancelled" if row["cancelled"] else
+                 "completed" if row["state"] == "printed" else "failed"} for row in items]
+
+
+def dismiss_queue_results():
+    with transaction() as db:
+        create_queue_metadata(db)
+        db.execute("""UPDATE dispatch_jobs SET dismissed=1 WHERE dismissed=0
+                      AND id IN (SELECT id FROM receipts WHERE state!='queued')""")
+
+
+def abandon_interrupted_jobs():
+    with transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        create_queue_metadata(db)
+        waiting = [row[0] for row in db.execute("""SELECT id FROM receipts JOIN dispatch_jobs USING(id)
+                                                  WHERE state='queued' AND dispatched=0""")]
+        cancel_waiting(db, waiting, "Station stopped before dispatch")
+        db.execute("""UPDATE receipts SET state='failed',error=?,finished=? WHERE state='queued'""",
+                   ("Station restarted during a queued or active print; check paper before issuing a replacement",
+                    int(time.time())))
 
 
 def last_print(confirmed=False):

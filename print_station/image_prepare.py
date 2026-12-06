@@ -11,6 +11,22 @@ MAX_PIXELS = 32_000_000
 MAX_PRINT_HEIGHT = MAX_HEIGHT
 FORMATS = {"PNG", "JPEG", "WEBP", "BMP", "GIF", "TIFF"}
 MAX_WHITE_TOLERANCE = 64
+try:
+    import pillow_heif
+except ImportError:
+    pillow_heif = None
+else:
+    pillow_heif.register_heif_opener(thumbnails=False)
+    FORMATS.add("HEIF")
+
+
+def looks_like_heif(raw):
+    # ISO Base Media File Format brand. MIME and filename are advisory.
+    brands = (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1")
+    if raw[4:8] != b"ftyp":
+        return False
+    size = min(int.from_bytes(raw[:4], "big"), len(raw), 128)
+    return raw[8:12] in brands or any(raw[i:i+4] in brands for i in range(16, size, 4))
 
 
 def number(data, name, default, minimum, maximum):
@@ -115,10 +131,12 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
     max_height = MAX_PHOTO_HEIGHT if options.get("studio") is True else MAX_HEIGHT
     remove_white = choice(options, "remove_white", False, (False, True))
     tolerance = round(number(options, "white_tolerance", 0, 0, MAX_WHITE_TOLERANCE))
+    if pillow_heif is None and looks_like_heif(raw):
+        raise ValueError("HEIC decoding is unavailable on this station. Export the photo as JPEG or turn off high-efficiency pictures in Camera settings.")
     try:
         with Image.open(io.BytesIO(raw)) as image:
             if image.width * image.height > MAX_PIXELS:
-                raise ValueError("Image dimensions exceed 32 megapixels")
+                raise ValueError("Photo exceeds 32 megapixels. Try the camera’s standard resolution or share a smaller copy.")
             if image.format not in FORMATS:
                 raise ValueError("Unsupported image type")
             source_width, source_height = image.size
@@ -128,8 +146,7 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
                 raise ValueError("Invalid saved photo source")
             proxy = None
             if options.get("source_proxy") is True:
-                small = original.copy()
-                small.thumbnail((700, 450), Image.Resampling.LANCZOS)
+                small = ImageOps.contain(original, (700, 450), Image.Resampling.LANCZOS)
                 proxy = io.BytesIO()
                 small.convert("RGB").save(proxy, format="JPEG", quality=85)
             # Preserve PNG color-key and palette transparency through resampling.
@@ -178,5 +195,7 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
                 "dither": method, "dither_threshold": threshold,
                 "width": bitmap.width, "height": bitmap.height,
                 "source_width": source_width, "source_height": source_height, "bytes": len(png)}
-    except (OSError, Image.DecompressionBombError) as exc:
-        raise ValueError("Cannot decode this image") from exc
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Photo exceeds the decoder’s safe pixel limit. Select a smaller photo.") from exc
+    except (OSError, EOFError, SyntaxError) as exc:
+        raise ValueError("Cannot decode this image. Select a complete JPEG, PNG, WebP or supported HEIC file.") from exc

@@ -1,0 +1,13 @@
+// Install root-owned and mode 0644. The Print Station service runs as jenna.
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units" ||
+        subject.user !== "jenna" || action.lookup("verb") !== "restart") {
+        return;
+    }
+    var unit = action.lookup("unit");
+    if (unit === "fmi-print-station.service" ||
+        unit === "fmi-print-display.service" ||
+        unit === "fmi-print-nfc.service") {
+        return polkit.Result.YES;
+    }
+});

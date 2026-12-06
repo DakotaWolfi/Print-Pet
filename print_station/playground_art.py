@@ -1,11 +1,23 @@
 """Original bundled stickers and bounded monochrome freehand layers."""
+import base64
+import io
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-STICKERS = json.loads((Path(__file__).parent / "assets" / "stickers.json").read_text())
-SHAPES = {name: commands for category in STICKERS.values() for name, commands in category.items()}
+ASSETS = Path(__file__).parent / "assets"
+LEGACY = json.loads((ASSETS / "stickers.json").read_text())
+STICKERS = json.loads((ASSETS / "thermal_stickers.json").read_text())
+BITMAPS = {name: asset for category in STICKERS.values() for name, asset in category.items()}
+SHAPES = {name: commands for category in LEGACY.values() for name, commands in category.items()} | BITMAPS
+
+
+@lru_cache(maxsize=len(BITMAPS))
+def sticker_bitmap(name):
+    with Image.open(io.BytesIO(base64.b64decode(BITMAPS[name]["png"], validate=True))) as source:
+        return source.convert("RGBA")
 MAX_POINTS = 5000
 MAX_STROKES = 256
 
@@ -44,6 +56,8 @@ def artwork_tile(item):
             for x,y in coords:
                 pen.ellipse((x-weight//2,y-weight//2,x+(weight-1)//2,y+(weight-1)//2),fill=color)
         return layer.resize(size, Image.Resampling.NEAREST)
+    if item["sticker"] in BITMAPS:
+        return sticker_bitmap(item["sticker"]).resize(size, Image.Resampling.NEAREST)
     layer = Image.new("RGBA", size)
     pen = ImageDraw.Draw(layer)
     w,h = size

@@ -40,7 +40,7 @@ function makeRow(item={type:'text'}) {
   '<p data-for="datamatrix" class="small">Dense DataMatrix symbols may be difficult to scan on thermal paper. Consider using a QR code for better general smartphone compatibility.</p>'+
   '<div data-for="columns" class="field-grid"><label>First column<input data-cell maxlength="40"></label>'+
   '<label>Second column<input data-cell maxlength="40"></label><label>Third column (optional)<input data-cell maxlength="40"></label></div>'+
-  '<div data-for="image" class="image-field"><label>Image file<input type="file" class="item-upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff,.tiff,.tif"></label>'+
+  '<div data-for="image" class="image-field"><label>Image file<input type="file" class="item-upload" accept="image/*,.heic,.heif,.tiff,.tif"></label>'+
   '<div class="controls"><button type="button" class="secondary edit-image">Edit image</button></div>'+
   '<img class="item-preview" alt="Thermal image preview" hidden></div>'+
   '<details><summary>Layout and style</summary><div class="field-grid">'+
@@ -160,6 +160,15 @@ function customData() {
  return d;
 }
 
+function decodedImage(src){
+ return new Promise((resolve,reject)=>{
+  const image=new Image();
+  image.onload=()=>resolve(image);
+  image.onerror=()=>reject(Error('The image preview could not be displayed.'));
+  image.src=src;
+ });
+}
+
 const imageDefaults={rotation:0,flip_x:false,flip_y:false,left:0,top:0,right:1,bottom:1,
  zoom:1,x:.5,y:.5,brightness:1,contrast:1,gamma:.75,threshold:128,dither:'diffusion',
  invert:false,auto_contrast:true,fit:'original',fill_height:320,align:'center',remove_white:false,white_tolerance:0};
@@ -223,8 +232,9 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
  catch{return notice('This image could not be read. Choose a replacement image.',true)}
  if(!asset?.blob)return notice('Choose an image file to edit',true);
  const {blob:source,packed:packedSource}=asset;
+ if(!source.size)return notice('The selected photo is empty or unavailable. Choose a locally saved photo.',true);
  if(source.size>Number(settings.max_image_upload_mib)*1024*1024)
-  return notice('Source file exceeds the configured upload limit',true);
+  return notice('Photo exceeds the '+settings.max_image_upload_mib+' MiB upload limit. Share a smaller copy.',true);
  const options={...imageDefaults};
  if(!replacement&&row.source)Object.assign(options,row.imageOptions);
  else if(!replacement&&row.image)Object.assign(options,{
@@ -242,22 +252,26 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
  $('#image-preview-paper').scrollTo(0,0);
  $('#image-preview-paper').classList.remove('has-alpha');
  $('#crop-ratio').value='free';$('#crop-tool').value='box';cropEditor.ratio='free';cropEditor.setSource(null);
- $('#crop-hint').textContent='Drag the box or its corners to crop.';
+ $('#crop-hint').textContent='Preparing an editable view of this photo…';
  updateImageFields();dialog.showModal();
- try{
-  // Decoded once. Large originals are reduced before the live canvas keeps a copy.
-  let bitmap=await createImageBitmap(source,{imageOrientation:'from-image'});
-  if(editing!==current){bitmap.close();return}
-  if(Math.max(bitmap.width,bitmap.height)>1600){
-   const small=await createImageBitmap(bitmap,{resizeWidth:Math.round(bitmap.width*1600/Math.max(bitmap.width,bitmap.height)),
-    resizeHeight:Math.round(bitmap.height*1600/Math.max(bitmap.width,bitmap.height)),resizeQuality:'high'});
-   bitmap.close();bitmap=small;
+ // The station decodes selected files once for the first crop preview. This
+ // keeps the phone from allocating a full-size bitmap and gives us the same
+ // EXIF orientation as the printable raster even on the HTTP guest page.
+ current.proxy=!packedSource;
+ if(packedSource){
+  try{
+   const url=URL.createObjectURL(source);
+   try{
+    const bitmap=await decodedImage(url);
+    if(editing!==current)return;
+    cropEditor.setSource(bitmap,true);
+   }finally{URL.revokeObjectURL(url)}
+  }catch(error){
+   if(editing!==current)return;
+   $('#image-preview-status').textContent=error.message;
+   $('#apply-image').disabled=true;
+   return;
   }
-  if(editing!==current){bitmap.close();return}
-  current.bitmap=bitmap;cropEditor.setSource(bitmap,packedSource);
- }catch{
-  if(editing!==current)return;
-  current.proxy=true;$('#crop-hint').textContent='Preparing an editable view of this photo…';
  }
  scheduleImagePreview();
 }
@@ -339,6 +353,7 @@ async function requestThermalImage(current){
   source_proxy:Boolean(current.proxy)};
  const controller=new AbortController();
  current.controller=controller;current.inFlight=true;
+ const timeout=setTimeout(()=>controller.abort(),35000);
  try{
   const response=await fetch('/api/image/prepare',{method:'POST',
    headers:{'Content-Type':'application/octet-stream','X-FMI-Image-Options':JSON.stringify(options)},
@@ -346,14 +361,12 @@ async function requestThermalImage(current){
   const data=await responseData(response);
   if(editing!==current)return;
   if(data.source_preview&&current.proxy){
-   const proxy=new Image();proxy.src='data:image/jpeg;base64,'+data.source_preview;
-   await proxy.decode();
+   const proxy=await decodedImage('data:image/jpeg;base64,'+data.source_preview);
    if(editing===current&&current.proxy){current.proxy=false;cropEditor.setSource(proxy);$('#crop-hint').textContent='Drag the box or its corners to crop.'}
   }
   if(version!==current.version)return;
   if(!data.image||!data.preview||data.image.length>131072)throw Error('Missing thermal preview');
-  const candidate=new Image();candidate.src='data:image/png;base64,'+data.preview;
-  await candidate.decode();
+  const candidate=await decodedImage('data:image/png;base64,'+data.preview);
   if(editing!==current||version!==current.version)return;
   current.finished=data;
   const visual=$('#thermal-preview'),paper=printableWidth();
@@ -369,11 +382,15 @@ async function requestThermalImage(current){
   if(editing===current&&version===current.version){
    current.apply=false;
    $('#apply-image').textContent='Apply image';
-   $('#image-preview-status').textContent=err.message;
+   const message=err.name==='AbortError'?'Photo upload timed out. Check your connection to Print Pet and retry.':
+    err instanceof TypeError?'The browser could not read or send the selected photo. Save it locally, then select it again.':err.message;
+   $('#image-preview-status').textContent=message;
+   if(current.proxy&&!cropEditor.source)$('#crop-hint').textContent=message;
+   $('#apply-image').disabled=true;
    $('#image-retry').hidden=false;
   }
  }finally{
-  current.inFlight=false;
+  clearTimeout(timeout);current.inFlight=false;
   if(editing===current&&version!==current.version){
    clearTimeout(liveTimer);
    liveTimer=setTimeout(()=>requestThermalImage(current),160);
@@ -416,6 +433,7 @@ function applyCurrentImage(){
  const result={...photoFields(finished),preview:finished.preview,fullWidth:options.fit==='maximum'||Boolean(options.full_width),
   resizeToFit:false,source,packedSource,imageOptions:{...options},width:finished.width,height:finished.height,
   image_fit:editing.frame?(options.placement==='original'?'original':'contain'):undefined};
+ if($('#flash').classList.contains('error'))notice('');
  if(onApply)onApply(result);
  else{
   Object.assign(row,result,{remove_white:result.remove_white,white_tolerance:result.white_tolerance});

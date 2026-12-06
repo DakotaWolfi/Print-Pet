@@ -413,9 +413,15 @@ def encode(bitmap, mode):
     return b"".join(graphics.encode(part, mode, "left", legacy_feed=False) for part in strips(bitmap))
 
 
-def compose(document, conf, *, preview=False):
+def compose(document, conf, *, preview=False, verify_assets=False):
     design = validate(document, conf)
     objects = [item for item in design["objects"] if not item.get("hidden")]
+    if verify_assets:
+        # Hidden photos must be recoverable too. Do not validate barcode
+        # readability here: incomplete symbols are legitimate draft work.
+        for item in design["objects"]:
+            if item["type"] == "image" and item.get("hidden"):
+                tile(item)
     if not objects and not preview:
         raise ValueError("Show at least one layer before printing")
     width = design["width"]
@@ -450,7 +456,7 @@ def compose(document, conf, *, preview=False):
             else:
                 layer, warning = tile(item)
         except ValueError as exc:
-            if not preview:
+            if not preview or (verify_assets and item["type"] == "image"):
                 raise ValueError(f"{item['type'].upper()}: {exc}") from exc
             warnings[ident] = str(exc)
             continue

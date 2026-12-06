@@ -84,23 +84,32 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <section class="panel studio" id="page-studio" hidden>
  <div class="studio-heading">
   <div><h2>Meme Studio</h2><p>Make a collage, stamp a warning, or put two codes side by side.</p></div>
-  <div class="controls"><button type="button" id="studio-focus" class="secondary" aria-pressed="false">Fullscreen</button><label>Copies<input id="studio-copies" class="print-copies" type="number" min="1" max="3" value="1" step="1"></label><button type="button" id="studio-print" class="studio-print">Print artwork</button></div>
+  <div class="controls"><button type="button" id="studio-focus-panel" class="secondary" aria-label="Layers &amp; properties" aria-expanded="false" hidden>Layers</button><button type="button" id="studio-focus" class="secondary" aria-pressed="false">Fullscreen</button><label class="studio-copy-control">Copies<input id="studio-copies" class="print-copies" type="number" min="1" max="3" value="1" step="1"></label><button type="button" id="studio-print" class="studio-print">Print artwork</button></div>
  </div>
  <div class="studio-toolbar" aria-label="Add to paper">
   <button type="button" id="studio-add-text">Text</button>
-  <label class="studio-file secondary">Add photo<input id="studio-upload" type="file" accept="image/*,.tif,.tiff"></label>
+  <label class="studio-file secondary">Add photo<input id="studio-upload" type="file" accept="image/*,.heic,.heif,.tif,.tiff"></label>
+  <label class="studio-file secondary studio-camera">Camera<input id="studio-camera" type="file" accept="image/*" capture="environment"></label>
   <button type="button" id="studio-add-stamp" class="secondary">Warning stamp</button>
-  <label class="studio-insert">Tool<select id="studio-tool" aria-label="Tool"><option value="select">Select</option><option value="marquee">Select area</option><option value="black">Black brush</option><option value="white">White brush</option><option value="erase">Eraser</option><option value="line">Straight line</option></select></label>
+  <label class="studio-insert studio-draw-menu"><span>Tool</span><select id="studio-tool" aria-label="Tool"><option value="select">Select</option><option value="marquee">Select area</option><option value="black">Black brush</option><option value="white">White brush</option><option value="erase">Eraser</option><option value="line">Straight line</option></select></label>
   <label id="studio-brush-size" hidden>Brush dots<input id="studio-weight" type="number" min="1" max="48" value="5"></label>
   <button type="button" class="secondary" id="studio-stickers">Stickers</button>
-  <label class="studio-insert">Add code<select id="studio-add-code"><option value="">Choose format</option><option value="qr">QR Code</option><option value="code128">Code 128</option><option value="ean13">EAN-13</option><option value="datamatrix">DataMatrix</option><option value="aztec">Aztec</option></select></label>
-  <label class="studio-insert">Add shape<select id="studio-add-shape"><option value="">Choose shape</option><option value="frame">Frame</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option><option value="line">Horizontal line</option><option value="vertical">Vertical line</option><option value="separator">Separator</option></select></label>
+  <label class="studio-insert studio-tool-menu"><span>Add code</span><select id="studio-add-code" aria-label="Add code"><option value="">Add code…</option><option value="qr">QR Code</option><option value="code128">Code 128</option><option value="ean13">EAN-13</option><option value="datamatrix">DataMatrix</option><option value="aztec">Aztec</option></select></label>
+  <label class="studio-insert studio-tool-menu"><span>Add shape</span><select id="studio-add-shape" aria-label="Add shape"><option value="">Add shape…</option><option value="frame">Frame</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option><option value="line">Horizontal line</option><option value="vertical">Vertical line</option><option value="separator">Separator</option></select></label>
+ </div>
+ <div class="studio-select-bar">
+  <label class="check"><input id="studio-multi" type="checkbox">Multi-select</label>
+  <div class="controls" id="studio-select-actions" hidden>
+   <output id="studio-selected-count" aria-live="polite">0 selected</output>
+   <button id="studio-group" type="button" class="secondary">Group</button><button id="studio-ungroup" type="button" class="secondary">Ungroup</button>
+   <button id="studio-exit-select" type="button" class="secondary">Done</button>
+  </div>
  </div>
  <div class="studio-grid">
   <div class="studio-workspace">
    <div class="studio-paper-controls">
     <div class="controls"><button type="button" id="studio-undo" class="secondary">Undo</button><button type="button" id="studio-redo" class="secondary">Redo</button><button type="button" id="studio-clean" class="secondary" aria-pressed="false">Thermal preview</button></div>
-    <label id="studio-edit-zoom">Paper zoom<select id="studio-zoom"><option value="0.4">40%</option><option value="0.6">60%</option><option value="0.8">80%</option><option value="1" selected>100% (fit width)</option><option value="1.25">125%</option><option value="1.6">160%</option></select></label>
+    <label id="studio-edit-zoom"><span>Paper zoom</span><select id="studio-zoom" aria-label="Paper zoom"><option value="0.4">40%</option><option value="0.6">60%</option><option value="0.8">80%</option><option value="1" selected>100% (fit width)</option><option value="1.25">125%</option><option value="1.6">160%</option></select></label>
     <label id="studio-preview-zoom" hidden>Preview zoom<select id="studio-raster-zoom" aria-label="Preview zoom"><option value="width">Fit width</option><option value="view">Fit to view</option><option value="dots">1:1 printer dots</option><option value="2">200% (2 px per dot)</option></select></label>
    </div>
    <div class="studio-length-controls">
@@ -121,13 +130,12 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
    <p id="studio-consumption" class="small studio-length-warning"></p><div class="studio-status"><output id="studio-size"></output><output id="studio-render" role="status"></output></div>
    <p id="studio-length-warning" class="small studio-length-warning" role="status" hidden></p>
   </div>
-  <aside>
+  <aside id="studio-side-panel">
    <section class="card studio-layers"><h3>Layers</h3>
-    <label class="check"><input id="studio-multi" type="checkbox">Multi-select</label>
     <div class="controls"><button type="button" id="studio-select-all" class="secondary">Select all</button><button type="button" id="studio-deselect" class="secondary">Deselect all</button></div>
     <ol id="studio-layers"></ol>
     <details id="studio-selection-tools" hidden><summary>Selection tools</summary>
-      <div class="controls"><button id="studio-group" type="button" class="secondary">Group</button><button id="studio-ungroup" type="button" class="secondary">Ungroup</button><button id="studio-member" type="button" class="secondary">Edit this member</button>
+      <div class="controls"><button id="studio-member" type="button" class="secondary">Edit this member</button>
       <button id="studio-lock" type="button" class="secondary">Lock</button><button id="studio-hide" type="button" class="secondary">Hide</button></div>
       <label>Arrange<select id="studio-arrange"><option value="">Choose alignment</option><option value="left">Align left</option><option value="x">Align vertical centres</option><option value="right">Align right</option><option value="top">Align top</option><option value="y">Align horizontal centres</option><option value="bottom">Align bottom</option><option value="spread-x">Distribute horizontally</option><option value="spread-y">Distribute vertically</option></select></label>
     </details>
@@ -175,7 +183,7 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 </div></section>
 <section class="panel" id="page-settings" hidden><div class="grid"><div class="card"><h2>Station settings</h2>
 <label>Administrator token<input id="token" type="password" autocomplete="off" placeholder="From private config.json"></label>
-<p id="printer-recovery-warning" class="error" hidden>Printer print stream may be corrupted. Power-cycle the Epson before clearing the recovery lock.</p><div class="controls"><button id="printer-recovered" class="secondary" type="button" hidden>I power-cycled the printer — resume printing</button></div><div class="controls"><button id="load-settings">Unlock / remember this browser</button><button id="admin-logout" class="secondary" type="button">Forget this browser</button><button id="probe" class="secondary">Test printer connection</button></div>
+<p id="printer-recovery-warning" class="error" hidden>Printer print stream may be corrupted. Power-cycle the Epson before clearing the recovery lock.</p><div class="controls"><button id="printer-recovered" class="secondary" type="button" hidden>I power-cycled the printer — acknowledge recovery</button></div><div class="controls"><button id="load-settings">Unlock / remember this browser</button><button id="admin-logout" class="secondary" type="button">Forget this browser</button><button id="probe" class="secondary">Test printer connection</button></div>
 <form id="settings-form" hidden>
 <h3>Printer connection</h3>
 <p id="printer-discovery-mode" class="small">Automatic discovery on dedicated Ethernet</p>
@@ -214,7 +222,23 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <label id="cal-aztec-field" hidden>Aztec error correction (%)<input id="cal-aztec-ecc" type="number" min="5" max="95" value="23"></label></div>
 <p id="cal-barcode-note" class="small" hidden></p><label id="cal-image-field" hidden>Local reference image (optional, up to 2 MiB)<input id="cal-image" type="file" accept="image/*"></label>
 <button class="secondary" id="qr-calibration" type="button">Print QR calibration</button>
-<p class="small">Scan the five labelled samples at the current printer density. Start with 4 dots per module and compare repeat scans.</p></details></section>
+<p class="small">Scan the five labelled samples at the current printer density. Start with 4 dots per module and compare repeat scans.</p></details>
+<details id="queue-panel"><summary>Print queue</summary>
+ <p id="queue-state" role="status"></p>
+ <div class="controls"><button type="button" class="secondary" id="queue-refresh">Refresh queue</button>
+ <button type="button" class="secondary" id="queue-pause">Pause dispatch</button>
+ <button type="button" class="secondary" id="queue-clear">Clear waiting jobs</button>
+ <button type="button" class="secondary" id="queue-dismiss">Clear completed entries</button></div>
+ <div id="queue-jobs"></div>
+</details>
+<details id="service-panel"><summary>Print Pet services</summary>
+ <p id="service-state" role="status"></p><ul id="service-health"></ul>
+ <div class="controls"><button type="button" class="secondary" id="service-refresh">Refresh service health</button>
+ <button type="button" class="secondary" data-restart="station">Restart Print Station</button>
+ <button type="button" class="secondary" data-restart="display">Restart Print Pet display</button>
+ <button type="button" class="secondary" data-restart="nfc">Restart NFC service</button>
+ <button type="button" class="secondary" data-restart="all">Restart all Print Pet services</button></div>
+</details></section>
 
 <div class="card"><h2>Header image</h2><img id="logo" src="/api/logo" alt="Header image" onerror="this.hidden=true">
 <label>Upload logo (administrator)<input type="file" id="upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff"></label>
@@ -261,7 +285,7 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <button id="image-reset" type="button" class="secondary">Reset edits</button></div>
 </dialog>
 <script src="/vendor/konva-10.13.0.min.js"></script><script src="/vendor/sortable-1.15.7.min.js"></script>
-<script src="/crop.js"></script><script src="/creative.js"></script><script src="/studio.js"></script><script src="/playground.js"></script><script>
+<script src="/crop.js"></script><script src="/creative.js"></script><script src="/studio.js"></script><script src="/playground.js"></script><script src="/station_admin.js"></script><script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c]));
 let settings={station_name:'FMI PRINT STATION',subtitle:'Department of Unlicensed Howling',footer:'AWOO responsibly!',
@@ -290,6 +314,7 @@ function navigate(){
  document.querySelectorAll('nav a').forEach(n=>n.classList.toggle('active',n.dataset.page===page));
  if(page==='home')refresh();
  if(page==='studio')queueMicrotask(()=>showStudio());
+ if(page==='settings')queueMicrotask(()=>resumeServiceCheck());
  if(page==='history'&&!historyUnlocked)$('#history-token').value='';
 }
 window.addEventListener('hashchange',()=>{readGuestFragment();navigate()});navigate();
@@ -543,7 +568,7 @@ async function unlockSettings(silent=false){
  }
 }
 $('#load-settings').onclick=()=>unlockSettings();
-$('#printer-recovered').onclick=async()=>{if(!confirm('Have you power-cycled the Epson printer to clear its ESC/POS state?'))return;try{await api('/api/printer/recovered','POST',{});notice('Printer printing unlocked');refresh()}catch(err){notice(err.message,true)}};
+$('#printer-recovered').onclick=async()=>{if(!confirm('Have you power-cycled the Epson printer to clear its ESC/POS state?'))return;try{const result=await api('/api/printer/recovered','POST',{});notice(result.message);refresh();refreshQueue()}catch(err){notice(err.message,true)}};
 $('#admin-logout').onclick=async()=>{
  try{
    await api('/api/admin/logout','POST',{});
@@ -664,5 +689,5 @@ $('#qr-calibration').onclick=async e=>{
 $('#refresh-passes').onclick=refreshPasses;
 $('#upload').onchange=async()=>{const file=$('#upload').files[0];if(!file)return;if(file.size>1500000)return notice('Max file size is 1.5MB',true);const encoded=await new Promise((res,rej)=>{const reader=new FileReader();reader.onload=()=>res(reader.result.split(',')[1]);reader.onerror=rej;reader.readAsDataURL(file)});try{await api('/api/logo','POST',{data:encoded});$('#logo').hidden=false;$('#logo').src='/api/logo?v='+Date.now();notice('Logo uploaded')}catch(err){notice(err.message,true)}};
 $('#remove-logo').onclick=async()=>{try{await api('/api/logo/remove','POST',{});$('#logo').hidden=true;notice('Logo removed')}catch(err){notice(err.message,true)}};
-initStudio();initPlayground();drawFine();refresh();if(secureAdmin)unlockSettings(true);
+initStudio();initPlayground();initStationAdmin();drawFine();refresh();if(secureAdmin)unlockSettings(true);
 </script></body></html>
