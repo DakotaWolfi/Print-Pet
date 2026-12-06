@@ -104,18 +104,20 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <label>Left margin (dots)<input name="print_margin_left" type="number" min="0" max="128" required></label></div>
 <h3>Receipt pictures</h3><div class="two"><label>Maximum pictures per receipt<input name="max_images_per_receipt" type="number" min="1" max="25" step="1" required></label><label>Maximum picture width (dots)<input name="image_width_dots" type="number" min="128" max="512" step="8" required></label></div><label>Maximum source image upload (MiB)<input name="max_image_upload_mib" type="number" min="1" max="12" step="1" required></label><p class="small">An 80 mm roll has up to 512 printable dots (about 72 mm) in standard column mode. Photos keep their proportions unless you crop them.</p><h3>Visitor print limits</h3><div class="two"><label>Prints per IP per rolling hour<input name="max_jobs_per_hour_per_ip" type="number" min="1" max="100" step="1" required></label><label>Minimum seconds between visitor prints (global)<input name="global_min_interval_seconds" type="number" min="0" max="3600" step="1" required></label></div><p class="small">Default: 6 prints per IP per rolling 60 minutes and a 10-second global cooldown. The cooldown applies across visitors; authenticated NFC owner prints are exempt. Queue capacity stays limited.</p><label class="check"><input name="logo_enabled" type="checkbox">Print logo</label><label class="check"><input name="dry_run" type="checkbox">Dry run</label><label class="check"><input name="challenge_enabled" type="checkbox">Require six-digit web print code (shown on e-paper)</label>
 <label class="check"><input name="pet_draft_reactions" type="checkbox">Pet reacts to completed fine fields</label>
-<h3>Temporary print passes</h3><div class="two"><label>Accepted prints per new pass<input name="pass_max_prints" type="number" min="1" max="50" required></label>
-<label>Validity in minutes<input name="pass_duration_minutes" type="number" min="1" max="1440" required></label></div>
+
 <div class="controls"><button type="submit">Save settings</button></div></form></div>
-<div><section class="card" id="printer-details" hidden><h2>Printer diagnostics</h2>
-<dl id="diagnostics-list"></dl><button class="secondary" id="refresh-diagnostics" type="button">Refresh diagnostics</button></section>
-<section class="card" id="pass-panel" hidden><h2>Temporary print passes</h2>
+<div><section class="card" id="pass-panel" hidden><h2>Temporary print passes</h2>
 <p>Each pass has its own expiry and print allowance. Visitor rate limits still apply.</p>
-<div class="controls"><button id="get-print-pass" type="button">Issue pass</button>
-<button id="refresh-passes" class="secondary" type="button">Refresh passes</button></div>
+<form id="issue-pass-form" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;margin:12px 0">
+<label style="flex:1;min-width:80px;margin:0">Prints<input id="issue-pass-count" type="number" min="1" max="50" step="1" value="3" required></label>
+<label style="flex:1;min-width:90px;margin:0">Valid (minutes)<input id="issue-pass-duration" type="number" min="1" max="1440" step="1" value="10" required></label>
+<button id="get-print-pass" type="submit">Issue pass</button></form>
+<button id="refresh-passes" class="secondary" type="button">Refresh passes</button>
 <p id="owner-pass" class="big" style="overflow-wrap:anywhere"></p><a id="owner-pass-link" hidden>Open shareable guest link</a>
 <img id="owner-pass-qr" alt="Temporary print pass QR code" hidden style="display:block;max-width:180px;background:white">
-<div id="pass-list"></div></section>
+<div id="pass-list"></div></section><section class="card" id="printer-details" hidden><h2>Printer diagnostics</h2>
+<dl id="diagnostics-list"></dl><button class="secondary" id="refresh-diagnostics" type="button">Refresh diagnostics</button></section>
+
 <div class="card"><h2>Header image</h2><img id="logo" src="/api/logo" alt="Header image" onerror="this.hidden=true">
 <label>Upload logo (administrator)<input type="file" id="upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff"></label>
 <button class="secondary" id="remove-logo">Remove logo</button>
@@ -414,6 +416,8 @@ async function unlockSettings(silent=false){
    $('#printer-discovery-result').textContent='Waiting for printer diagnostics…';
    form.hidden=false;
    $('#printer-details').hidden=false;
+   $('#issue-pass-count').value=settings.pass_max_prints??3;
+   $('#issue-pass-duration').value=settings.pass_duration_minutes??10;
    $('#pass-panel').hidden=false;
    drawFine();drawCustomFine();drawCustom();
    refreshDiagnostics();refreshPasses();
@@ -504,10 +508,14 @@ async function refreshPasses(){
   }
  }catch(err){notice(err.message,true)}
 }
-$('#get-print-pass').onclick=async e=>{
- const button=e.currentTarget;button.disabled=true;
+$('#issue-pass-form').onsubmit=async e=>{
+ e.preventDefault();
+ const button=$('#get-print-pass');button.disabled=true;
  try{
-  const data=await api('/api/bypass','POST',{});
+  const data=await api('/api/bypass','POST',{
+    pass_max_prints:$('#issue-pass-count').valueAsNumber,
+    pass_duration_minutes:$('#issue-pass-duration').valueAsNumber
+  });
   $('#owner-pass').textContent=data.token;
   $('#owner-pass-qr').src='data:image/png;base64,'+data.qr_png_base64;
   $('#owner-pass-qr').hidden=false;
