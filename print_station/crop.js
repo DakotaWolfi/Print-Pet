@@ -9,9 +9,9 @@ function photoGeometry(options, naturalWidth, naturalHeight) {
  const iw=w/options.zoom, ih=h/options.zoom;
  let x=options.left+(w-iw)*options.x,y=options.top+(h-ih)*options.y;
  let innerWidth=iw,innerHeight=ih;
- if(options.fit==='fill'){
-  const width=options.full_width?printableWidth():Math.min(printableWidth(),Number(settings.image_width_dots));
-  const target=width/Number(options.fill_height);
+ if(options.fit==='fill'||options.frame_ratio){
+  const outputWidth=options.full_width?printableWidth():Math.min(printableWidth(),Number(settings.image_width_dots));
+  const target=options.frame_ratio||outputWidth/Number(options.fill_height);
   if(iw*width/(ih*height)>target){
    innerWidth=ih*height*target/width;x+=(iw-innerWidth)*options.x;
   }else{
@@ -199,7 +199,7 @@ class PhotoCrop {
   }
   ctx.strokeStyle='#ffd381';ctx.lineWidth=2;ctx.strokeRect(x,y,w,h);
   const bx=left+pw*o.left,by=top+ph*o.top,bw=pw*g.w,bh=ph*g.h;
-  if(o.zoom>1||o.fit==='fill'){ctx.setLineDash([6,5]);ctx.strokeRect(bx,by,bw,bh);ctx.setLineDash([])}
+  if(o.zoom>1||o.fit==='fill'||o.frame_ratio){ctx.setLineDash([6,5]);ctx.strokeRect(bx,by,bw,bh);ctx.setLineDash([])}
   ctx.fillStyle='#ffd381';
   for(const [cx,cy] of [[bx,by],[bx+bw,by],[bx,by+bh],[bx+bw,by+bh]])ctx.fillRect(cx-6,cy-6,12,12);
  }

@@ -179,9 +179,10 @@ def desktop(browser,url):
     page.locator("#studio-add-code").select_option("qr")
     data=page.get_by_label("Code content")
     data.fill("A"*350)
-    expect(page.locator("#studio-object-warning")).to_contain_text("over capacity")
+    page.wait_for_function("() => activeObject().w>87")
     data.fill("LAB ACCESS")
     data.press("Tab")
+    page.wait_for_function("() => activeObject().w===87")
     move_object(page,136,360)
     page.locator("#studio-add-code").select_option("qr")
     page.get_by_label("Code content").fill("RECIPE")
@@ -434,6 +435,7 @@ def cutout(browser, url):
     assert page.evaluate("activeObject().w")==720
     assert page.evaluate("activeObject().y")==-45
     viewport=page.locator("#studio-scroll")
+    page.get_by_role("button",name="Show layer on canvas").click()
     viewport.scroll_into_view_if_needed()
     # The layer list pans the workspace so a completely off-paper item is draggable.
     drag(page,32,8)
@@ -485,6 +487,157 @@ def cutout(browser, url):
     return photo["mask"]
 
 
+def precision(browser,url,touch=False):
+    context,page,blocked,errors=local_browser(browser,viewport={"width":390,"height":844} if touch else {"width":1280,"height":1000},
+                                              is_mobile=touch,has_touch=touch)
+    page.goto(url+"#studio")
+    page.locator("#studio-add-shape").select_option("rectangle")
+    viewport=page.locator("#studio-scroll")
+    snap=page.get_by_label("Snap to edges and centres")
+    snap.uncheck()
+    initial=page.evaluate("({x:artwork.width/2,y:150,w:80,h:60})")
+    client=context.new_cdp_session(page) if touch else None
+
+    def origin():
+        return page.evaluate("""() => {
+          const v=$('#studio-scroll'),p=$('#studio-paper').getBoundingClientRect(),r=v.getBoundingClientRect();
+          return [p.x-r.x,p.y-r.y,v.scrollLeft,v.scrollTop];
+        }""")
+
+    for zoom in ("0.4","0.6","1","1.6"):
+        page.get_by_label("Paper zoom").select_option(zoom)
+        page.evaluate("item => studioChange(activeObject(),item)",initial)
+        page.get_by_role("button",name="Centre paper").click()
+        viewport.scroll_into_view_if_needed()
+        baseline=origin()
+        x,y=mouse_position(page)
+        if touch:
+            client.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":x,"y":y}]})
+            for dx,dy in [(8,10),(18,17),(26,22)]:
+                client.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":x+dx,"y":y+dy}]})
+            assert origin()==baseline
+            client.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+        else:
+            page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+26,y+22,steps=6)
+            assert origin()==baseline
+            page.mouse.up()
+        page.wait_for_function("x => activeObject().x>x+5",arg=initial["x"])
+        assert origin()==baseline
+        page.locator("#studio-rotate").click()
+        page.locator("#studio-layers button").click()
+        assert origin()==baseline
+
+    if not touch:
+        page.get_by_label("Automatic paper length").uncheck()
+        length=page.get_by_label("Paper length (mm)")
+        length.fill("90");length.press("Tab")
+        snap.check()
+        assert page.evaluate("""() => {
+            const item=activeObject(), h=studioLength(), width=artwork.width;
+            const distance=3/studioStage.scaleX();
+            return [[0,0],[width,0],[0,h],[width,h]].every(([x,y])=>{
+                const result=snapMove({...item,rotation:0,x:x+(x?-1:1)*(item.w/2+distance),
+                    y:y+(y?-1:1)*(item.h/2+distance)},h,false);
+                return result.guides.x===x&&result.guides.y===y;
+            });
+        }""")
+        for zoom in ("0.4","0.6","1"):
+            page.get_by_label("Paper zoom").select_option(zoom)
+            page.get_by_role("button",name="Centre paper").click()
+            viewport.scroll_into_view_if_needed()
+            page.evaluate("item => studioChange(activeObject(),{...item,rotation:0,x:200})",initial)
+            scale=page.evaluate("studioStage.scaleX()")
+            move_object(page,40+4/scale,150)
+            assert page.evaluate("activeObject().x")==40
+            move_object(page,initial["x"]+4/scale,150)
+            assert page.evaluate("activeObject().x")==initial["x"]
+            page.keyboard.down("Alt")
+            move_object(page,initial["x"]+4/scale,150)
+            page.keyboard.up("Alt")
+            assert page.evaluate("activeObject().x")>initial["x"]+1
+        page.evaluate("item => studioChange(activeObject(),{...item,rotation:0,x:120})",initial)
+        scale=page.evaluate("studioStage.scaleX()")
+        # Resize the lower-right anchor near the paper's horizontal centre.
+        drag(page,(initial["x"]-160)*scale-4,12,kind="resize")
+        assert abs(page.evaluate("boxFor(activeObject()).right")-initial["x"])<=1
+
+        x,y=mouse_position(page)
+        edge=page.evaluate("() => Math.min(innerHeight,$('#studio-scroll').getBoundingClientRect().bottom)-8")
+        page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,edge,steps=6)
+        before=origin()[3]
+        page.wait_for_function("before => $('#studio-scroll').scrollTop>before+40",arg=before)
+        page.mouse.move(x,y)
+        stopped=origin()[3]
+        page.wait_for_timeout(160)
+        assert origin()[3]==stopped
+        page.mouse.up()
+    assert not blocked,blocked
+    assert not errors,errors
+    context.close()
+
+
+def tall_photo_and_replacement(browser,url):
+    context,page,blocked,errors=local_browser(browser,viewport={"width":1280,"height":1000})
+    page.goto(url+"#studio")
+    tall=Image.linear_gradient("L").resize((104,1921))
+    tall.paste(0,(0,1918,104,1921))
+    buffer=io.BytesIO();tall.save(buffer,"PNG")
+    page.locator("#studio-upload").set_input_files({"name":"tall.png","mimeType":"image/png","buffer":buffer.getvalue()})
+    expect(page.locator("#thermal-preview")).to_be_visible()
+    photo_zoom=page.get_by_label("Image preview zoom")
+    photo_zoom.select_option("dots")
+    page.wait_for_function("() => $('#thermal-preview').getBoundingClientRect().height===1921")
+    page.evaluate("() => {const p=$('#image-preview-paper');p.scrollTop=p.scrollHeight;}")
+    assert page.evaluate("() => $('#image-preview-paper').scrollTop>1000")
+    photo_zoom.select_option("view")
+    page.wait_for_function("() => $('#thermal-preview').getBoundingClientRect().height <= $('#image-preview-paper').clientHeight+.05")
+    preview=page.locator("#thermal-preview").get_attribute("src").split(",")[1]
+    page.get_by_role("button",name="Apply image",exact=True).click()
+    page.wait_for_function("() => previewAt===studioEpoch")
+    assert page.evaluate("activeObject().image")==preview
+    assert page.evaluate("[activeObject().w,activeObject().h,activeObject().dither]")==[104,1921,"diffusion"]
+    page.get_by_role("button",name="Thermal preview").click()
+    preview_zoom=page.get_by_label("Preview zoom",exact=True)
+    preview_zoom.select_option("dots")
+    thermal=page.locator("#studio-thermal")
+    expect(thermal).to_be_visible()
+    page.wait_for_function("() => $('#studio-thermal').getBoundingClientRect().height===$('#studio-thermal').naturalHeight")
+    page.evaluate("() => {const p=$('#studio-scroll');p.scrollTop=p.scrollHeight;}")
+    assert page.evaluate("() => $('#studio-scroll').scrollTop>1000")
+    preview_zoom.select_option("view")
+    page.wait_for_function("() => $('#studio-thermal').getBoundingClientRect().height < $('#studio-scroll').clientHeight")
+    page.get_by_role("button",name="Edit artwork").click()
+
+    page.locator("#studio-duplicate").click()
+    page.locator("#studio-rotate").click()
+    before=page.evaluate("() => {const {id,x,y,w,h,rotation}=activeObject();return {id,x,y,w,h,rotation};}")
+    data=io.BytesIO();Image.new("RGB",(400,100),(109,109,109)).save(data,"JPEG")
+    with page.expect_file_chooser() as chooser:
+        page.get_by_role("button",name="Replace image").click()
+    chooser.value.set_files({"name":"wide.jpg","mimeType":"image/jpeg","buffer":data.getvalue()})
+    expect(page.get_by_label("Placement in existing bounds")).to_have_value("contain")
+    page.wait_for_function("() => editing.finished && editing.finished.width===104")
+    assert page.evaluate("editing.finished.height")==26
+    page.get_by_label("Dithering",exact=True).select_option("sierra_lite")
+    page.wait_for_function("() => editing.finished?.dither==='sierra_lite'")
+    page.get_by_role("button",name="Apply image",exact=True).click()
+    page.wait_for_function("() => previewAt===studioEpoch")
+    after=page.evaluate("activeObject()")
+    assert {key:after[key] for key in before}==before
+    assert page.evaluate("artwork.objects.at(-1).id")==before["id"]
+    assert (after["image_fit"],after["dither"])==("contain","sierra_lite")
+    assert image_pixels(after["image"]).size==(104,26)
+    page.get_by_role("button",name="Edit image",exact=True).click()
+    expect(page.get_by_label("Dithering",exact=True)).to_have_value("sierra_lite")
+    page.get_by_label("Placement in existing bounds").select_option("fill")
+    page.wait_for_function("() => editing.finished && editing.finished.height===1921")
+    assert page.evaluate("editing.finished.width")==104
+    page.get_by_role("button",name="Cancel",exact=True).click()
+    assert not blocked,blocked
+    assert not errors,errors
+    context.close()
+
+
 def history(browser,url,mask=None):
     context,page,blocked,errors=local_browser(browser,ignore_https_errors=True,
                                               extra_http_headers={"X-Forwarded-Proto":"https"})
@@ -525,6 +678,9 @@ def main():
                 long_paper_touch(browser,conf["nfc_url"])
                 mask=cutout(browser,conf["nfc_url"])
                 history(browser,f"https://127.0.0.1:{admin.server_port}/",mask)
+                precision(browser,conf["nfc_url"])
+                precision(browser,conf["nfc_url"],touch=True)
+                tall_photo_and_replacement(browser,conf["nfc_url"])
             finally:
                 browser.close()
                 for server in (guest,admin):server.shutdown();server.server_close()

@@ -100,8 +100,7 @@ class GraphicsTests(unittest.TestCase):
         for options in ({"dither": "none"}, {"gamma": 2}, {"contrast": 1.8}, {"brightness": 1.4},
                         {"dither": "ordered"}, {"threshold": 180}, {"invert": True}, {}):
             output = prepare_receipt_image(source, options=options)
-            self.assertEqual(decode(output, "preview").tobytes(),
-                             graphics.thermal_preview(decode(output), "modern").tobytes())
+            self.assertEqual(decode(output, "preview").tobytes(), decode(output).tobytes())
             result[str(options)] = decode(output).tobytes()
         self.assertEqual(len(set(result.values())), len(result))
 

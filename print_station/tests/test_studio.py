@@ -31,6 +31,70 @@ def image_from(encoded):
 
 
 class StudioTests(unittest.TestCase):
+    def test_compact_qr_bounds_and_quiet_zone_on_odd_pixels(self):
+        for rotation in (0, 90, 180, 270):
+            with self.subTest(rotation=rotation):
+                code = obj("qr", "code", 200, 140, 120, 120, text="LAB", module=3, ecc="M", compact=True)
+                code["rotation"] = rotation
+                normalized, _ = studio.compose(design(code), app.DEFAULT)
+                self.assertEqual((normalized["objects"][0]["w"], normalized["objects"][0]["h"]), (87, 87))
+                preview = studio.compose(design(code), app.DEFAULT, preview=True)
+                self.assertEqual(preview["qr_sizes"]["code"], 29)
+                self.assertFalse(preview["warnings"], preview["warnings"])
+                tile = image_from(preview["tiles"]["code"])
+                self.assertEqual(tile.crop((0, 0, 87, 12)).convert("L").getextrema(), (255, 255))
+                longer = dict(code, text="xyz"*40, ecc="H")
+                expanded, _ = studio.compose(design(longer), app.DEFAULT)
+                self.assertGreater(expanded["objects"][0]["w"], 87)
+                self.assertEqual((expanded["objects"][0]["x"], expanded["objects"][0]["y"]), (200, 140))
+
+    def test_transparent_codes_warn_when_background_enters_quiet_zone(self):
+        code = obj("qr", "code", 125, 110, 87, 87, text="Quiet", module=3, transparent=True, compact=True)
+        backing = obj("rectangle", "backing", 125, 68, 100, 8, filled=True)
+        clean = studio.compose(design(code), app.DEFAULT, preview=True)
+        self.assertFalse(clean["warnings"])
+        self.assertEqual(image_from(clean["tiles"]["code"]).getpixel((0, 0))[3], 0)
+        preview = studio.compose(design(backing, code), app.DEFAULT, preview=True)
+        self.assertIn("quiet zone", preview["warnings"]["code"])
+        self.assertEqual(image_from(preview["image"]).getpixel((125, 68)), 0)
+        studio.compose(design(backing, code), app.DEFAULT)
+        self.assertFalse(studio.compose(design(backing, dict(code, transparent=False)), app.DEFAULT, preview=True)["warnings"])
+
+    def test_stamp_border_weight_opacity_and_letter_size(self):
+        item = obj("stamp", "stamp", 100, 60, 140, 60, text="WARNING", align="center", size=20, weight=6)
+        with_border = image_from(studio.compose(design(item), app.DEFAULT, preview=True)["tiles"]["stamp"])
+        self.assertEqual(with_border.getpixel((5, 30)), (0, 0, 0, 255))
+        self.assertEqual(with_border.getpixel((6, 30))[3], 0)
+        bare = dict(item, border=False, opaque=True)
+        tile = image_from(studio.compose(design(bare), app.DEFAULT, preview=True)["tiles"]["stamp"])
+        self.assertEqual(tile.getpixel((0, 0)), (255, 255, 255, 255))
+        larger = image_from(studio.compose(design(dict(bare, w=220, h=90)), app.DEFAULT, preview=True)["tiles"]["stamp"])
+        self.assertEqual(tile.convert("L").histogram()[0], larger.convert("L").histogram()[0])
+
+    def test_applied_photo_pixels_match_editor_and_composed_wire_modes(self):
+        original = Image.linear_gradient("L").resize((95, 2301))
+        source = io.BytesIO()
+        original.save(source, "PNG")
+        processed = prepare_receipt_image(source.getvalue(), options={"dither": "diffusion", "studio": True})
+        rendered = image_from(processed["preview"])
+        item = obj("image", "photo", 190, 1200, 95, 2301, image=processed["image"], dither="diffusion")
+        document = json.loads(json.dumps(design(item)))
+        for mode in ("modern", "legacy"):
+            conf = dict(app.DEFAULT, graphics_mode=mode)
+            normalized, bitmap = studio.compose(document, conf)
+            coordinates = studio.bounds(normalized["objects"][0])
+            self.assertEqual(bitmap.crop(coordinates).tobytes(), rendered.tobytes())
+            self.assertEqual(normalized["objects"][0]["dither"], "diffusion")
+            preview = studio.compose(document, conf, preview=True)
+            self.assertEqual(image_from(preview["tiles"]["photo"]).convert("1").tobytes(), rendered.tobytes())
+            guarded = Image.new("1", bitmap.size, 1)
+            expected = b""
+            for band, part in enumerate(studio.strips(bitmap)):
+                guarded.paste(graphics.thermal_preview(part, mode), (0, band*graphics.MAX_HEIGHT))
+                expected += graphics.encode(part, mode, "left", legacy_feed=False)
+            self.assertEqual(image_from(preview["image"]).tobytes(), guarded.tobytes())
+            self.assertEqual(studio.encode(bitmap, mode), expected)
+
     def test_layer_order_and_transparency(self):
         art = Image.new("1", (40, 40), 1)
         ImageDraw.Draw(art).rectangle((0, 0, 19, 39), fill=0)

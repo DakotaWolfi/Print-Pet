@@ -4,6 +4,8 @@ import io
 import unittest
 from PIL import Image
 from image_prepare import prepare_receipt_image,MAX_UPLOAD
+import dither
+import graphics
 
 
 def encoded(image, format="PNG", **options):
@@ -18,6 +20,34 @@ def decoded(result, key):
 
 
 class PrepareReceiptImageTests(unittest.TestCase):
+    def test_methods_are_distinct_and_saved_monochrome_is_preserved(self):
+        source = Image.linear_gradient("L").resize((128, 192))
+        outputs = set()
+        for method in dither.METHODS:
+            with self.subTest(method=method):
+                prepared = prepare_receipt_image(encoded(source), options={"dither": method, "gamma": 1})
+                bitmap = decoded(prepared, "image")
+                self.assertEqual(prepared["dither"], method)
+                self.assertEqual(decoded(prepared, "preview").tobytes(), bitmap.tobytes())
+                self.assertEqual(set(bitmap.getdata()), {0, 255})
+                reopened = prepare_receipt_image(encoded(bitmap), options={"dither": method, "gamma": 1,
+                                                                            "processed_source": True})
+                self.assertEqual(decoded(reopened, "image").tobytes(), bitmap.tobytes())
+                outputs.add(bitmap.tobytes())
+        self.assertEqual(len(outputs), len(dither.METHODS))
+
+    def test_studio_portrait_keeps_full_height_and_last_rows(self):
+        tall = Image.new("RGB", (115, 3001), "white")
+        tall.paste((0, 0, 0), (0, 2986, 115, 3001))
+        result = prepare_receipt_image(encoded(tall), options={"studio": True, "dither": "diffusion"})
+        self.assertEqual(decoded(result, "preview").size, tall.size)
+        bitmap = graphics.decode_png(result["image"], 512, max_height=graphics.MAX_PHOTO_HEIGHT)
+        self.assertEqual(bitmap.size, tall.size)
+        self.assertEqual(bitmap.getpixel((5, 2999)), 0)
+        sequential = prepare_receipt_image(encoded(tall))
+        self.assertEqual(sequential["height"], 1024)
+        self.assertAlmostEqual(sequential["width"]/sequential["height"], tall.width/tall.height, places=3)
+
     def test_remove_white_preserves_alpha_and_reopens_saved_background(self):
         source = Image.new("RGBA", (4, 1))
         source.putdata([(255, 255, 255, 255), (252, 252, 252, 255), (90, 60, 10, 91), (5, 0, 5, 0)])

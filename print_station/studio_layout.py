@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import re
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 import graphics
 import receipt_layout as receipt
@@ -38,7 +38,9 @@ def bounds(item):
     half_h = (w * abs(math.sin(angle)) + h * abs(math.cos(angle))) / 2
     left, top = item["x"] - half_w, item["y"] - half_h
     right, bottom = item["x"] + half_w, item["y"] + half_h
-    return (math.floor(left + .501), math.floor(top + .501), math.ceil(right - .501), math.ceil(bottom - .501))
+    # Round both edges the same way. A centre on a dot with an odd-sized
+    # bitmap then keeps every row and column, including the quiet zone.
+    return tuple(math.floor(edge + .500000001) for edge in (left, top, right, bottom))
 
 
 def clip_box(box, width, height):
@@ -78,6 +80,16 @@ def validate_item(entry):
                     ecc=receipt.choice(entry, "ecc", "M", receipt.QR_EC),
                     aztec_ecc=receipt.integer(entry, "aztec_ecc", 23, 5, 95),
                     hri=receipt.boolean(entry, "hri"))
+        if "transparent" in entry:
+            item["transparent"] = receipt.boolean(entry, "transparent")
+        if typ == "qr" and receipt.boolean(entry, "compact"):
+            if item["module"] < 2:
+                raise ValueError("Compact QR Codes need at least two dots per module")
+            item["compact"] = True
+            try:
+                item["w"] = item["h"] = qr_modules(item["text"], item["ecc"]) * item["module"]
+            except ValueError:
+                pass  # Preview reports encoder errors alongside the selected layer.
         if typ not in LINEAR and item["w"] != item["h"]:
             raise ValueError("Matrix code boxes must be square")
     elif typ in TEXT:
@@ -87,6 +99,9 @@ def validate_item(entry):
                     spacing=receipt.integer(entry, "spacing", 0, 0, 64))
         for key in ("bold", "underline", "inverse", "opaque", "glyph_rotate"):
             item[key] = receipt.boolean(entry, key)
+        if typ == "stamp":
+            item.update(border=receipt.boolean({"border": entry.get("border", True)}, "border"),
+                        weight=receipt.integer(entry, "weight", 3, 1, 18))
     elif typ in SHAPES:
         item.update(weight=receipt.integer(entry, "weight", 3, 1, 18),
                     filled=receipt.boolean(entry, "filled"), opaque=receipt.boolean(entry, "opaque"))
@@ -94,6 +109,8 @@ def validate_item(entry):
         item.update(receipt.clean_photo(entry))
         item.update(transparent=receipt.boolean(entry, "transparent"),
                     logo=receipt.boolean(entry, "logo"))
+        if "image_fit" in entry:
+            item["image_fit"] = receipt.choice(entry, "image_fit", "contain", {"contain", "original"})
     return item
 
 
@@ -152,13 +169,15 @@ def wrap(text, selected_font, width):
 def text_bitmap(item, image):
     w, h = image.size
     stamp = item["type"] == "stamp"
-    inset = 7 if stamp else 1
+    border = stamp and item.get("border", True)
+    weight = min(item.get("weight", 3), w, h)
+    inset = max(7, weight + 3) if border else (5 if stamp else 1)
     pen = ImageDraw.Draw(image)
     color = "white" if item["inverse"] else "black"
     if item["inverse"]:
         pen.rectangle((0, 0, w - 1, h - 1), fill="black")
-    if stamp:
-        pen.rectangle((0, 0, w - 1, h - 1), outline=color, width=3)
+    if border:
+        pen.rectangle((0, 0, w - 1, h - 1), outline=color, width=weight)
     face = font(item["font"], item["size"], item["bold"])
     ascent, descent = face.getmetrics()
     step = max(ascent + descent, item["spacing"])
@@ -195,12 +214,42 @@ def text_bitmap(item, image):
     return None
 
 
-def barcode_bitmap(item):
-    typ, w, h = item["type"], item["w"], item["h"]
+@lru_cache(maxsize=64)
+def qr_modules(text, ecc):
+    if not text.strip():
+        return 29  # Version 1: 21 symbol modules and four quiet modules per side.
+    return receipt.qr_bitmap(receipt.barcode_text("qr", text), 1, ecc).modules_count + 8
+
+
+def barcode_tile(item):
+    w, h = item["w"], item["h"]
     ink = receipt.raster_symbol(item, w, h)
-    canvas = Image.new("RGBA", (w, h), "white")
-    canvas.paste(ink.convert("RGBA"), ((w - ink.width) // 2, (h - ink.height) // 2))
-    return canvas
+    x, y = (w - ink.width) // 2, (h - ink.height) // 2
+    transparent = item.get("transparent", False)
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0) if transparent else "white")
+    if transparent:
+        canvas.paste((0, 0, 0, 255), (x, y, x+ink.width, y+ink.height), ImageOps.invert(ink.convert("L")))
+    else:
+        canvas.paste(ink.convert("RGBA"), (x, y))
+    return canvas, (x, y, x+ink.width, y+ink.height), ink
+
+
+def barcode_warning(final, item, footprint, ink):
+    oriented = final.rotate(item["rotation"], expand=True)
+    x, y, right, bottom = footprint
+    raster = oriented.crop(footprint)
+    quiet = receipt.symbol_quiet(item["type"], item["module"])
+    if any(region.histogram()[0] for region in (oriented.crop((x, y, right, y+quiet)),
+            oriented.crop((x, bottom-quiet, right, bottom)), oriented.crop((x, y, x+quiet, bottom)),
+            oriented.crop((right-quiet, y, right, bottom)))):
+        return "Artwork enters this code’s required quiet zone. It may not scan."
+    if not receipt.symbol_reads(final, item):
+        return "Could not verify this code in the final thermal image. Try larger modules or more blank space."
+    if item["type"] == "qr" and item["module"] < 2:
+        return "One-dot modules may be unreliable on thermal paper. Increase the module size."
+    if item.get("transparent") and ImageChops.logical_and(ink, ImageOps.invert(raster.convert("L")).convert("1")).getbbox():
+        return "Artwork shows through light areas of this code. Check readability before printing."
+    return None
 
 
 def tile(item):
@@ -208,11 +257,16 @@ def tile(item):
     w, h = item["w"], item["h"]
     typ = item["type"]
     if typ in receipt.BARCODES:
-        return barcode_bitmap(item), None
+        return barcode_tile(item)[0], None
     if typ == "image":
-        decoded = graphics.decode_png(item["image"], graphics.HEAD_WIDTH)
+        decoded = graphics.decode_png(item["image"], graphics.HEAD_WIDTH, max_height=graphics.MAX_PHOTO_HEIGHT)
         mask = graphics.photo_mask(item["mask"], decoded.size) if item.get("mask") else None
         target = (w, h)
+        if item.get("image_fit"):
+            scale = min(w / decoded.width, h / decoded.height)
+            if item["image_fit"] == "original":
+                scale = min(scale, 1)
+            target = (max(1, round(decoded.width * scale)), max(1, round(decoded.height * scale)))
         picture = decoded.resize(target, Image.Resampling.NEAREST).convert("RGBA")
         if mask is not None:
             picture.putalpha(graphics.photo_alpha(mask).resize(target, Image.Resampling.NEAREST))
@@ -220,6 +274,10 @@ def tile(item):
                 white = Image.new("RGBA", target, "white")
                 white.alpha_composite(picture)
                 picture = white
+        if target != (w, h):
+            layer = Image.new("RGBA", (w, h))
+            layer.paste(picture, ((w-target[0])//2, (h-target[1])//2))
+            picture = layer
         return picture, None
     image = Image.new("RGBA", (w, h), "white" if item["opaque"] else (0, 0, 0, 0))
     if typ in TEXT:
@@ -245,14 +303,20 @@ def intersects(a, b):
 
 def paste_clipped(sheet, layer, item, box):
     left, top, right, bottom = box
-    angle = math.radians(item["rotation"])
-    c, s = math.cos(angle), math.sin(angle)
-    x, y = left - item["x"], top - item["y"]
-    # Map the printable rectangle back to the source. This avoids allocating
-    # a potentially huge expanded rotated bitmap for a long, narrow layer.
-    part = layer.transform((right-left, bottom-top), Image.Transform.AFFINE,
-                           (c, s, c*x + s*y + layer.width/2, -s, c, -s*x + c*y + layer.height/2),
-                           resample=Image.Resampling.NEAREST)
+    rotation = item["rotation"]
+    if rotation % 90 == 0:
+        rotated = layer.rotate(-rotation, expand=True) if rotation else layer
+        x, y, _, _ = bounds(item)
+        part = rotated.crop((left-x, top-y, right-x, bottom-y))
+    else:
+        angle = math.radians(rotation)
+        c, s = math.cos(angle), math.sin(angle)
+        x, y = left - item["x"], top - item["y"]
+        # Sample only the printable rectangle. A long, narrow layer can have
+        # a much larger rotated bounding box than the destination paper.
+        part = layer.transform((right-left, bottom-top), Image.Transform.AFFINE,
+                               (c, s, c*x + s*y + layer.width/2, -s, c, -s*x + c*y + layer.height/2),
+                               resample=Image.Resampling.NEAREST)
     sheet.paste(part.convert("L"), (left, top), part.getchannel("A"))
 
 
@@ -282,7 +346,7 @@ def compose(document, conf, *, preview=False):
     # Studio layers are monochrome with transparency. Blend directly onto
     # luminance so a long roll needs one byte per dot instead of four.
     sheet = Image.new("L", (width, length), 255)
-    warnings, tiles, capacities = {}, {}, {}
+    warnings, tiles, capacities, qr_sizes, symbols = {}, {}, {}, {}, {}
     for item, box in zip(objects, clipped):
         ident = item["id"]
         visible = box[0] < box[2] and box[1] < box[3]
@@ -290,8 +354,17 @@ def compose(document, conf, *, preview=False):
             continue
         if preview and item["type"] == "qr":
             capacities[ident] = receipt.qr_capacity(min(item["w"],item["h"]), item["module"], item["ecc"])
+            try:
+                qr_sizes[ident] = qr_modules(item["text"], item["ecc"])
+            except ValueError:
+                pass
         try:
-            layer, warning = tile(item)
+            if preview and item["type"] in receipt.BARCODES:
+                layer, footprint, ink = barcode_tile(item)
+                symbols[ident] = footprint, ink
+                warning = None
+            else:
+                layer, warning = tile(item)
         except ValueError as exc:
             if not preview:
                 raise ValueError(f"{item['type'].upper()}: {exc}") from exc
@@ -323,10 +396,11 @@ def compose(document, conf, *, preview=False):
         if any(later[0] < later[2] and later[1] < later[3] and intersects(box, later)
                for later in clipped[index + 1:]):
             warnings[ident] = "A higher layer overlaps this code or its quiet area. It may not scan."
-        if not receipt.symbol_reads(safe.crop(box), item):
-            warnings[ident] = ("Could not verify this code in the final thermal image. "
-                               "Try larger modules, more blank space or a higher layer.")
-    return {"image": png(safe), "tiles": tiles, "warnings": warnings, "capacities": capacities, "width": width, "height": length}
+        warning = barcode_warning(safe.crop(box), item, *symbols[ident])
+        if warning:
+            warnings[ident] = warning
+    return {"image": png(safe), "tiles": tiles, "warnings": warnings, "capacities": capacities,
+            "qr_sizes": qr_sizes, "width": width, "height": length}
 
 
 def convert(payload, conf, logo=None):

@@ -9,6 +9,8 @@ from PIL import Image, ImageOps
 HEAD_WIDTH = 512
 DPI = 180
 MAX_HEIGHT = 1024
+MAX_PHOTO_HEIGHT = 6000
+MAX_PHOTO_PIXELS = HEAD_WIDTH * MAX_HEIGHT
 MAX_PNG = 96 * 1024
 MAX_MASK_PNG = 3 * HEAD_WIDTH * MAX_HEIGHT + 16 * 1024
 ALIGNMENTS = {"left": 0, "center": 1, "right": 2}
@@ -79,26 +81,28 @@ def composite_white(image):
     return ImageOps.grayscale(white.convert("RGB"))
 
 
-def load_png(encoded, max_width, byte_limit=MAX_PNG):
+def load_png(encoded, max_width, byte_limit=MAX_PNG, *, max_height=MAX_HEIGHT):
     if not isinstance(encoded, str) or len(encoded) > byte_limit * 4 // 3:
         raise ValueError("Image exceeds its storage limit")
     try:
         binary = base64.b64decode(encoded, validate=True)
         with Image.open(io.BytesIO(binary)) as image:
-            if image.format != "PNG" or not 1 <= image.width <= max_width or not 1 <= image.height <= MAX_HEIGHT:
+            if (image.format != "PNG" or not 1 <= image.width <= max_width
+                    or not 1 <= image.height <= max_height
+                    or image.width * image.height > max(MAX_PHOTO_PIXELS, max_width * MAX_HEIGHT)):
                 raise ValueError("Image is outside the printable dimensions")
             return image.copy()
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        raise ValueError(f"Invalid receipt PNG (maximum {max_width} × {MAX_HEIGHT} dots)") from exc
+        raise ValueError(f"Invalid receipt PNG (maximum {max_width} × {max_height} dots)") from exc
 
 
-def decode_png(encoded, max_width):
-    image = load_png(encoded, max_width)
+def decode_png(encoded, max_width, *, max_height=MAX_HEIGHT):
+    image = load_png(encoded, max_width, max_height=max_height)
     return image if image.mode == "1" else composite_white(image).point(lambda value: 255 if value >= 150 else 0, "1")
 
 
 def photo_mask(encoded, size):
-    mask = load_png(encoded, size[0], MAX_MASK_PNG)
+    mask = load_png(encoded, size[0], MAX_MASK_PNG, max_height=max(MAX_HEIGHT, size[1]))
     if mask.size != size or mask.mode not in ("1", "L", "RGB"):
         raise ValueError("Image transparency must match the photo")
     # The red channel of an editable mask is the effective alpha. Green
@@ -123,8 +127,7 @@ def fit_saved_png(encoded, max_width):
     if image.width <= max_width:
         return encoded
     height = max(1, round(image.height * max_width / image.width))
-    image = image.convert("L").resize((max_width, height), Image.Resampling.LANCZOS)
-    image = image.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
+    image = image.resize((max_width, height), Image.Resampling.NEAREST)
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=True)
     return base64.b64encode(output.getvalue()).decode("ascii")

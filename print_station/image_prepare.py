@@ -1,14 +1,15 @@
 """Bounded Pillow image editing and thermal preview."""
 import base64
 import io
+import math
 from PIL import Image, ImageChops, ImageEnhance, ImageOps
-from graphics import HEAD_WIDTH, MAX_HEIGHT, MAX_MASK_PNG, MAX_PNG, composite_white, thermal_preview
+from graphics import HEAD_WIDTH, MAX_HEIGHT, MAX_MASK_PNG, MAX_PHOTO_HEIGHT, MAX_PHOTO_PIXELS, MAX_PNG, composite_white
+import dither
 
 MAX_UPLOAD = 12 * 1024 * 1024
 MAX_PIXELS = 32_000_000
 MAX_PRINT_HEIGHT = MAX_HEIGHT
 FORMATS = {"PNG", "JPEG", "WEBP", "BMP", "GIF", "TIFF"}
-BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
 MAX_WHITE_TOLERANCE = 64
 
 
@@ -26,7 +27,19 @@ def choice(data, name, default, choices):
     return value
 
 
-def transform(source, options, width):
+def target_size(w, h, width, height, *, upscale=True):
+    scale = min(width / w, height / h, math.sqrt(MAX_PHOTO_PIXELS / (w * h)))
+    if not upscale:
+        scale = min(1, scale)
+    target_w, target_h = max(1, round(w * scale)), max(1, round(h * scale))
+    if target_w * target_h > MAX_PHOTO_PIXELS:
+        target_h = MAX_PHOTO_PIXELS // target_w
+    return target_w, target_h
+
+
+def transform(source, options, width, max_height=MAX_HEIGHT):
+    width = min(width, round(number(options, "frame_width", width, 1, 4096)))
+    max_height = min(max_height, round(number(options, "frame_height", max_height, 1, MAX_PHOTO_HEIGHT)))
     rotation = choice(options, "rotation", 0, (0, 90, 180, 270))
     if rotation:
         source = source.rotate(-rotation, expand=True)
@@ -50,13 +63,17 @@ def transform(source, options, width):
     sy = min(h - ch, round(top * h + (avail_h - ch) * y))
     source = source.crop((sx, sy, sx + cw, sy + ch))
     mode = choice(options, "fit", "original", ("original", "fit", "fill", "maximum"))
+    resample = Image.Resampling.NEAREST if options.get("processed_source") is True else Image.Resampling.LANCZOS
+    aspect = options.get("frame_ratio")
+    if aspect is not None:
+        aspect = number(options, "frame_ratio", 1, 1 / MAX_PHOTO_HEIGHT, 4096)
+        target = target_size(aspect, 1, width, max_height)
+        return ImageOps.fit(source, target, resample, centering=(x, y))
     if mode == "fill":
-        height = round(number(options, "fill_height", 320, 8, MAX_HEIGHT))
-        return ImageOps.fit(source, (width, height), Image.Resampling.LANCZOS, centering=(x, y))
-    scale = min(width / cw, MAX_HEIGHT / ch)
-    if mode == "original":
-        scale = min(1, scale)
-    return source.resize((max(1, round(cw * scale)), max(1, round(ch * scale))), Image.Resampling.LANCZOS)
+        height = round(number(options, "fill_height", 320, 8, max_height))
+        return ImageOps.fit(source, target_size(width, height, width, max_height), resample, centering=(x, y))
+    target = target_size(cw, ch, width, max_height, upscale=mode != "original")
+    return source.resize(target, resample)
 
 
 def photo_channels(source, packed, remove_white, tolerance, preserve_alpha):
@@ -95,6 +112,7 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
     if not isinstance(options, dict):
         raise ValueError("Invalid image adjustments")
     packed = options.get("packed_source") is True
+    max_height = MAX_PHOTO_HEIGHT if options.get("studio") is True else MAX_HEIGHT
     remove_white = choice(options, "remove_white", False, (False, True))
     tolerance = round(number(options, "white_tolerance", 0, 0, MAX_WHITE_TOLERANCE))
     try:
@@ -106,7 +124,7 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
             source_width, source_height = image.size
             original = ImageOps.exif_transpose(image)
             if packed and (image.format != "PNG" or original.mode not in ("RGB", "RGBA") or
-                           image.width > HEAD_WIDTH or image.height > MAX_HEIGHT):
+                           image.width > HEAD_WIDTH or image.height > max_height or image.width * image.height > MAX_PHOTO_PIXELS):
                 raise ValueError("Invalid saved photo source")
             proxy = None
             if options.get("source_proxy") is True:
@@ -119,7 +137,7 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
                 original = original.convert("RGB")
             elif (original.mode == "P" or "transparency" in original.info) and (remove_white or options.get("alpha") is True):
                 original = original.convert("RGBA")
-            source = transform(original, options, width)
+            source = transform(original, options, width, max_height)
             gray, alpha, mask = photo_channels(source, packed, remove_white, tolerance, options.get("alpha") is True)
         if not options or options.get("auto_contrast") is True:
             gray = ImageOps.autocontrast(gray, cutoff=1)
@@ -130,17 +148,12 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
         if choice(options, "invert", False, (False, True)):
             gray = ImageOps.invert(gray)
         threshold = round(number(options, "threshold", 128, 1, 254))
-        dither = choice(options, "dither", "diffusion", ("none", "diffusion", "ordered"))
-        if dither == "diffusion":
-            gray = gray.point([max(0, min(255, v + 128 - threshold)) for v in range(256)])
-            bitmap = gray.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
-        elif dither == "ordered":
-            w, h = gray.size
-            pixels = bytes(255 if level >= threshold + BAYER[(i // w) % 4][i % 4] * 12 - 90 else 0
-                           for i, level in enumerate(gray.tobytes()))
-            bitmap = Image.frombytes("L", (w, h), pixels).convert("1", dither=Image.Dither.NONE)
-        else:
-            bitmap = gray.point(lambda value: 255 if value >= threshold else 0, "1")
+        method = choice(options, "dither", "diffusion", tuple(dither.METHODS))
+        # Keep a saved binary raster binary. The Epson byte guard is applied
+        # only after composition, when the final row alignment is known.
+        colors = gray.getcolors(2)
+        bitmap = gray.convert("1", dither=Image.Dither.NONE) if colors and all(
+            value in (0, 255) for _, value in colors) else dither.render(gray, threshold, method)
         output = io.BytesIO()
         bitmap.save(output, format="PNG", optimize=True)
         png = output.getvalue()
@@ -148,7 +161,6 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
             raise ValueError("Image cannot be compressed for receipt")
         preview = io.BytesIO()
         if mask is None:
-            thermal_preview(bitmap, mode).save(preview, format="PNG", optimize=True)
             mask_data = {}
         else:
             encoded = io.BytesIO()
@@ -162,7 +174,8 @@ def prepare_receipt_image(raw, brightness=25, width=384, options=None, mode="mod
         return {**mask_data,
                 **({"source_preview": base64.b64encode(proxy.getvalue()).decode("ascii")} if proxy else {}),
                 "image": base64.b64encode(png).decode("ascii"),
-                "preview": base64.b64encode(preview.getvalue()).decode("ascii"),
+                "preview": base64.b64encode(preview.getvalue()).decode("ascii") if mask is not None else base64.b64encode(png).decode("ascii"),
+                "dither": method, "dither_threshold": threshold,
                 "width": bitmap.width, "height": bitmap.height,
                 "source_width": source_width, "source_height": source_height, "bytes": len(png)}
     except (OSError, Image.DecompressionBombError) as exc:

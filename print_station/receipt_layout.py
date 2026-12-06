@@ -12,6 +12,7 @@ from qrcode import util as qr_util
 from qrcode.exceptions import DataOverflowError
 
 import graphics
+import dither
 
 TEXT = {"text", "heading", "pair"}
 SHAPES = {"line", "vertical", "frame", "separator"}
@@ -73,6 +74,10 @@ def clean_photo(entry):
             raise ValueError("Missing editable photo mask")
         photo.update(white_tolerance=integer(entry, "white_tolerance", 0, 0, 64),
                      remove_white=boolean(entry, "remove_white"))
+    if "dither" in entry:
+        photo["dither"] = choice(entry, "dither", "diffusion", dither.METHODS)
+    if "dither_threshold" in entry:
+        photo["dither_threshold"] = integer(entry, "dither_threshold", 128, 1, 254)
     return photo
 
 
@@ -272,13 +277,17 @@ def raster_symbol(item, width, height, max_height=None):
         ink = qr_bitmap(data, module, item["ecc"]).make_image().convert("1")
     else:
         ink = zxing_bitmap(item, module)
-    quiet = {"qr": 4, "datamatrix": 2, "aztec": 2, "ean13": 11, "code128": 10}[kind] * module
+    quiet = symbol_quiet(kind, module)
     if kind in {"code128", "ean13"} and width > 2 * quiet:
         # Preserve the exact horizontal module widths while fitting bar height.
         ink = ink.resize((ink.width, max(20, min(max_height or height, height - 2 * quiet))), Image.Resampling.NEAREST)
     if ink.width + 2 * quiet > width or ink.height + 2 * quiet > height:
         raise ValueError("Code and quiet area are too large. Enlarge the box, use smaller modules or shorten the text.")
     return ImageOps.expand(ink, border=quiet, fill=1)
+
+
+def symbol_quiet(kind, module):
+    return {"qr": 4, "datamatrix": 2, "aztec": 2, "ean13": 11, "code128": 10}[kind] * module
 
 
 def symbol_reads(image, item):

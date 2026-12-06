@@ -32,14 +32,13 @@ img#logo{max-width:250px;max-height:130px;background:white}
 #custom-preview{container-type:inline-size;white-space:pre-wrap;overflow-wrap:anywhere;
  padding:10px 0;font:12px/1.4 monospace}
 #custom-preview>div{font-size:calc(20 * var(--dot));line-height:calc(30 * var(--dot))}
-#custom-preview img,#image-preview-paper img{display:block;max-width:100%;image-rendering:pixelated}
+#custom-preview img{display:block;max-width:100%;image-rendering:pixelated}
 .pair-columns{display:flex;justify-content:space-between;gap:1ch}
 .character-rotated{display:inline-block;transform:rotate(90deg);margin-inline:.23em}
 .inverse{background:#000;color:white}
 dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;
  width:min(900px,96vw);max-height:94dvh;overflow:auto;padding:16px}
 dialog::backdrop{background:#050a12ce}
-#image-preview-paper{background:white;min-height:24px;max-width:512px;margin:auto}
 #image-editor .editor-actions{position:sticky;bottom:0;background:var(--card);padding:8px 0;margin-bottom:0}
 #image-options input[type=range]{padding:0;margin:4px 0;min-height:24px}
 #printer-details dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
@@ -98,20 +97,23 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
   <div class="studio-workspace">
    <div class="studio-paper-controls">
     <div class="controls"><button type="button" id="studio-undo" class="secondary">Undo</button><button type="button" id="studio-redo" class="secondary">Redo</button><button type="button" id="studio-clean" class="secondary" aria-pressed="false">Thermal preview</button></div>
-    <label>Paper zoom<select id="studio-zoom"><option value="0.6">60%</option><option value="0.8">80%</option><option value="1" selected>Fit width</option><option value="1.25">125%</option><option value="1.6">160%</option></select></label>
+    <label id="studio-edit-zoom">Paper zoom<select id="studio-zoom"><option value="0.4">40%</option><option value="0.6">60%</option><option value="0.8">80%</option><option value="1" selected>100% (fit width)</option><option value="1.25">125%</option><option value="1.6">160%</option></select></label>
+    <label id="studio-preview-zoom" hidden>Preview zoom<select id="studio-raster-zoom" aria-label="Preview zoom"><option value="width">Fit width</option><option value="view">Fit to view</option><option value="dots">1:1 printer dots</option><option value="2">200% (2 px per dot)</option></select></label>
    </div>
    <div class="studio-length-controls">
     <label>Paper length (mm)<input id="studio-length" type="number" min="0" step="1" inputmode="numeric"></label>
     <label class="check"><input id="studio-auto-length" type="checkbox" checked>Automatic paper length</label>
     <button type="button" class="secondary" id="studio-extend">Extend paper</button>
     <button type="button" class="secondary" id="studio-fit">Fit to content</button>
+    <button type="button" class="secondary" id="studio-home">Centre paper</button>
+    <label class="check"><input id="studio-align" type="checkbox" checked>Snap to edges and centres</label>
    </div>
    <div class="studio-scroll" id="studio-scroll" tabindex="0" aria-label="Artwork workspace. Use arrow keys to move the selected object.">
     <div id="studio-sheet">
      <div id="studio-paper"><p id="studio-empty">Add something to the paper.</p><div id="studio-paper-end" aria-hidden="true" hidden><span>Print ends here</span></div></div>
      <div id="studio-stage"></div>
     </div>
-    <img id="studio-thermal" alt="Authoritative black-and-white thermal print preview" hidden>
+    <div id="studio-raster" hidden><img id="studio-thermal" alt="Complete black-and-white thermal print preview"></div>
    </div>
    <div class="studio-status"><output id="studio-size"></output><output id="studio-render" role="status"></output></div>
    <p id="studio-length-warning" class="small studio-length-warning" role="status" hidden></p>
@@ -131,6 +133,7 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
     <p id="studio-object-warning" class="error" role="status"></p>
     <div class="controls">
      <button type="button" class="secondary" id="studio-duplicate">Duplicate</button>
+     <button type="button" class="secondary" id="studio-show-layer">Show layer on canvas</button>
      <button type="button" class="secondary" id="studio-rotate">Rotate 90°</button>
      <button type="button" class="secondary" id="studio-remove">Remove</button>
     </div>
@@ -139,6 +142,8 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
     <label class="check"><input id="studio-prevent" type="checkbox">Prevent overlap</label>
     <label class="check"><input id="studio-snap" type="checkbox">Snap to 8-dot grid</label>
     <label class="check"><input id="studio-guides" type="checkbox">Show alignment guides</label>
+    <label class="check"><input id="studio-autoscroll" type="checkbox" checked>Auto-scroll while dragging</label>
+    <p class="small">Hold Alt to bypass snapping. Drag empty workspace to pan on touch, or drag with the middle mouse button.</p>
    </details>
    <details class="card" id="studio-templates"><summary>Templates</summary>
     <label>Artwork name<input id="studio-title" maxlength="64" value="Meme Studio"></label>
@@ -203,9 +208,11 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <label class="check"><input name="flip_x" type="checkbox">Flip horizontally</label>
 <label class="check"><input name="flip_y" type="checkbox">Flip vertically</label>
 <label>Width and crop<select name="fit"><option value="original">Fit within width</option><option value="fit">Scale to width</option><option value="fill">Fill and crop</option><option value="maximum">Maximum printable width</option></select></label>
+<label id="image-placement-field" hidden>Placement in existing bounds<select name="placement"><option value="contain">Fit inside existing bounds</option><option value="fill">Fill existing bounds with cropping</option><option value="original">Keep original aspect ratio and size when it fits</option></select></label>
 <label>Alignment<select name="align"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
 <label id="fill-height-field">Fill height in dots<input name="fill_height" type="number" min="8" max="1024" step="1"></label>
-<label>Dithering<select name="dither"><option value="diffusion">Floyd–Steinberg</option><option value="ordered">Ordered</option><option value="none">Threshold only</option></select></label>
+<label>Dithering<select name="dither" aria-label="Dithering" aria-describedby="dither-help"><option value="diffusion">Floyd–Steinberg</option><option value="atkinson">Atkinson</option><option value="jarvis">Jarvis–Judice–Ninke</option><option value="stucki">Stucki</option><option value="burkes">Burkes</option><option value="sierra_lite">Sierra Lite</option><option value="ordered">Ordered Bayer</option><option value="none">Threshold only</option></select></label>
+<p id="dither-help" class="small"></p>
 <label>Brightness<input name="brightness" type="range" min=".1" max="2" step=".05"></label>
 <label class="check"><input name="remove_white" type="checkbox">Remove white background</label>
 <label id="white-tolerance-field" hidden>White-removal tolerance <span id="white-tolerance-value" aria-hidden="true">0</span><input name="white_tolerance" type="range" min="0" max="64" step="1"></label>
@@ -222,7 +229,8 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 </div></form></div>
 <div><h3>Thermal preview</h3><p id="image-preview-status" role="status"></p>
 <button id="image-retry" class="secondary" type="button" hidden>Retry preview</button>
-<div id="image-preview-paper"><img id="thermal-preview" alt="Processed monochrome image" hidden></div></div></div>
+<label>Image preview zoom<select id="image-preview-zoom"><option value="view">Fit to view</option><option value="width">Fit width</option><option value="dots">1:1 printer dots</option><option value="2">200% (2 px per dot)</option></select></label>
+<div id="image-preview-paper" tabindex="0" aria-label="Scrollable processed image preview"><img id="thermal-preview" alt="Processed monochrome image" hidden></div></div></div>
 <div class="controls editor-actions">
 <button id="apply-image" type="button" disabled>Apply image</button><button id="cancel-image" type="button" class="secondary">Cancel</button>
 <button id="image-undo" type="button" class="secondary">Undo</button><button id="image-redo" type="button" class="secondary">Redo</button>

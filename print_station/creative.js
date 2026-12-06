@@ -161,6 +161,10 @@ function customData() {
 const imageDefaults={rotation:0,flip_x:false,flip_y:false,left:0,top:0,right:1,bottom:1,
  zoom:1,x:.5,y:.5,brightness:1,contrast:1,gamma:.75,threshold:128,dither:'diffusion',
  invert:false,auto_contrast:true,fit:'original',fill_height:320,align:'center',remove_white:false,white_tolerance:0};
+const ditherHelp={diffusion:'Balanced tonal detail for most photos.',atkinson:'Higher contrast with cleaner highlights.',
+ jarvis:'Spreads error farther for smoother gradients. Slower on large photos.',stucki:'Fine texture and gentle gradients. Slower on large photos.',
+ burkes:'Smooth midtones with a shorter diffusion pattern.',sierra_lite:'Fast diffusion with a light texture.',
+ ordered:'A regular repeating pattern with predictable texture.',none:'Solid black or white by threshold. Good for line art.'};
 
 let editing=null;
 let liveTimer;
@@ -173,6 +177,8 @@ function blobFromPng(encoded) {
 function photoFields(asset){
  const fields={image:asset.image||'',mask:asset.mask||''};
  if(Number.isInteger(asset.white_tolerance))Object.assign(fields,{white_tolerance:asset.white_tolerance,remove_white:asset.remove_white===true});
+ if(Object.hasOwn(ditherHelp,asset.dither))fields.dither=asset.dither;
+ if(Number.isInteger(asset.dither_threshold))fields.dither_threshold=asset.dither_threshold;
  return fields;
 }
 
@@ -207,7 +213,7 @@ async function imageSource(row) {
  return {blob,packed};
 }
 
-async function openImageEditor(row,replacement,onApply) {
+async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}={}) {
  const dialog=$('#image-editor');
  if(dialog.open)return;
  let asset;
@@ -220,13 +226,18 @@ async function openImageEditor(row,replacement,onApply) {
  const options={...imageDefaults};
  if(!replacement&&row.source)Object.assign(options,row.imageOptions);
  else if(!replacement&&row.image)Object.assign(options,{
-  gamma:1,auto_contrast:false,dither:'none',fit:'original',full_width:Boolean(row.fullWidth),
+  gamma:1,auto_contrast:false,dither:row.dither||'none',threshold:row.dither_threshold??128,fit:'original',full_width:Boolean(row.fullWidth),
+  processed_source:true,
   remove_white:row.remove_white===true,white_tolerance:row.white_tolerance??0,
   align:row.querySelector?.('[data-item=align]')?.value||'center'});
- const current={row,source,packedSource,options,original:{...options},past:[],future:[],version:0,onApply,finished:null,inFlight:false};
+ if(replacement&&frame)Object.assign(options,{dither:row.dither||options.dither,threshold:row.dither_threshold??128,remove_white:row.remove_white===true,
+  white_tolerance:row.white_tolerance??0,full_width:true});
+ if(frame&&!options.placement)options.placement=row.image_fit||'contain';
+ const current={row,source,packedSource,studio,frame,options,original:{...options},past:[],future:[],version:0,onApply,finished:null,inFlight:false};
  editing=current;
  $('#thermal-preview').hidden=true;
  $('#thermal-preview').removeAttribute('src');
+ $('#image-preview-paper').scrollTo(0,0);
  $('#image-preview-paper').classList.remove('has-alpha');
  $('#crop-ratio').value='free';$('#crop-tool').value='box';cropEditor.ratio='free';cropEditor.setSource(null);
  $('#crop-hint').textContent='Drag the box or its corners to crop.';
@@ -257,7 +268,10 @@ function updateImageFields() {
   if(field.type==='checkbox')field.checked=value;else field.value=value;
  }
  $('#rotation-value').textContent=editing.options.rotation+'°';
- $('#fill-height-field').hidden=editing.options.fit!=='fill';
+ $('#image-placement-field').hidden=!editing.frame;
+ form.elements.fit.closest('label').hidden=Boolean(editing.frame);
+ $('#fill-height-field').hidden=Boolean(editing.frame)||editing.options.fit!=='fill';
+ $('#dither-help').textContent=ditherHelp[editing.options.dither];
  $('#white-tolerance-field').hidden=!editing.options.remove_white;
  $('#white-tolerance-value').textContent=editing.options.white_tolerance;
  $('#image-undo').disabled=!editing.past.length;
@@ -319,7 +333,7 @@ function scheduleImagePreview() {
 
 async function requestThermalImage(current){
  if(editing!==current||current.inFlight)return;
- const version=current.version,options={...current.options,alpha:true,packed_source:Boolean(current.packedSource),
+ const version=current.version,options={...imageProcessingOptions(current),alpha:true,studio:current.studio,packed_source:Boolean(current.packedSource),
   source_proxy:Boolean(current.proxy)};
  const controller=new AbortController();
  current.controller=controller;current.inFlight=true;
@@ -343,9 +357,9 @@ async function requestThermalImage(current){
   const visual=$('#thermal-preview'),paper=printableWidth();
   visual.src=candidate.src;
   $('#image-preview-paper').classList.toggle('has-alpha',Boolean(data.mask));
-  visual.style.width=(100*data.width/paper)+'%';
-  visual.style.justifySelf=options.align==='left'?'start':options.align==='right'?'end':'center';
   visual.hidden=false;
+  alignPreview(visual,options.align);
+  sizePhotoPreview(data.width,data.height);
   $('#image-preview-status').textContent=data.width+' × '+data.height+' dots on a '+paper+'-dot print area';
   $('#apply-image').textContent='Apply image';
   if(current.apply)applyCurrentImage();
@@ -365,6 +379,29 @@ async function requestThermalImage(current){
  }
 }
 
+function imageProcessingOptions(current){
+ const options={...current.options};
+ if(current.frame){
+  const {w,h}=current.frame;
+  Object.assign(options,{frame_width:w,frame_height:h,full_width:true,fit:options.placement==='original'?'original':'fit'});
+  if(options.placement==='fill')options.frame_ratio=w/h;
+ }
+ return options;
+}
+
+function rasterZoom(width,height,availableWidth,availableHeight,mode){
+ if(mode==='dots'||mode==='2')return mode==='dots'?1:2;
+ const fit=availableWidth/width;
+ return mode==='view'?Math.min(fit,availableHeight/height):fit;
+}
+
+function sizePhotoPreview(width=editing?.finished?.width,height=editing?.finished?.height){
+ if(!width||!height)return;
+ const viewport=$('#image-preview-paper');
+ const scale=rasterZoom(width,height,viewport.clientWidth,viewport.clientHeight,$('#image-preview-zoom').value);
+ $('#thermal-preview').style.width=width*scale+'px';
+}
+
 function applyCurrentImage(){
  const {row,source,packedSource,options,finished,onApply}=editing;
  if(!finished){
@@ -375,7 +412,8 @@ function applyCurrentImage(){
   return;
  }
  const result={...photoFields(finished),preview:finished.preview,fullWidth:options.fit==='maximum'||Boolean(options.full_width),
-  resizeToFit:false,source,packedSource,imageOptions:{...options},width:finished.width,height:finished.height};
+  resizeToFit:false,source,packedSource,imageOptions:{...options},width:finished.width,height:finished.height,
+  image_fit:editing.frame?(options.placement==='original'?'original':'contain'):undefined};
  if(onApply)onApply(result);
  else{
   Object.assign(row,result,{remove_white:result.remove_white,white_tolerance:result.white_tolerance});
@@ -387,7 +425,9 @@ function applyCurrentImage(){
 
 function initImageEditor() {
  const dialog=$('#image-editor');
- cropEditor=new PhotoCrop($('#crop-canvas'),()=>editing?.options,liveImageChange,changeImage);
+ cropEditor=new PhotoCrop($('#crop-canvas'),()=>editing&&imageProcessingOptions(editing),liveImageChange,changeImage);
+ $('#image-preview-zoom').onchange=()=>sizePhotoPreview();
+ new ResizeObserver(()=>sizePhotoPreview()).observe($('#image-preview-paper'));
  $('#crop-ratio').onchange=e=>cropEditor.preset(e.target.value);
  $('#crop-tool').onchange=e=>{
   if(e.target.value==='photo'&&editing.options.zoom===1)changeImage({zoom:1.25});
