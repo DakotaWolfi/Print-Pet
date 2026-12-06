@@ -48,17 +48,63 @@ class StudioTests(unittest.TestCase):
                 self.assertGreater(expanded["objects"][0]["w"], 87)
                 self.assertEqual((expanded["objects"][0]["x"], expanded["objects"][0]["y"]), (200, 140))
 
-    def test_transparent_codes_warn_when_background_enters_quiet_zone(self):
+    def test_transparent_qr_protects_quiet_zone_and_warns_about_overlays(self):
         code = obj("qr", "code", 125, 110, 87, 87, text="Quiet", module=3, transparent=True, compact=True)
         backing = obj("rectangle", "backing", 125, 68, 100, 8, filled=True)
         clean = studio.compose(design(code), app.DEFAULT, preview=True)
         self.assertFalse(clean["warnings"])
-        self.assertEqual(image_from(clean["tiles"]["code"]).getpixel((0, 0))[3], 0)
+        tile = image_from(clean["tiles"]["code"])
+        self.assertEqual(tile.getpixel((0, 0)), (255, 255, 255, 255))
+        self.assertEqual(tile.getpixel((15, 15))[3], 0)  # light area inside the finder
         preview = studio.compose(design(backing, code), app.DEFAULT, preview=True)
-        self.assertIn("quiet zone", preview["warnings"]["code"])
-        self.assertEqual(image_from(preview["image"]).getpixel((125, 68)), 0)
+        self.assertFalse(preview["warnings"])
+        self.assertTrue(preview["qr_decoded"]["code"])
+        self.assertEqual(image_from(preview["image"]).getpixel((125, 68)), 255)
+        overlay = studio.compose(design(code, backing), app.DEFAULT, preview=True)
+        self.assertIn("quiet zone", overlay["warnings"]["code"])
+        self.assertEqual(image_from(overlay["image"]).getpixel((125, 68)), 0)
         studio.compose(design(backing, code), app.DEFAULT)
-        self.assertFalse(studio.compose(design(backing, dict(code, transparent=False)), app.DEFAULT, preview=True)["warnings"])
+
+    def test_qr_defaults_to_four_and_keeps_saved_small_modules(self):
+        code = obj("qr", "code", 125, 110, 87, 87, text="Print test", compact=True)
+        normalized, _ = studio.compose(design(code), app.DEFAULT)
+        self.assertEqual((normalized["objects"][0]["module"], normalized["objects"][0]["w"]), (4, 116))
+        small = dict(code, module=2)
+        normalized, bitmap = studio.compose(design(small), app.DEFAULT)
+        self.assertEqual((normalized["objects"][0]["module"], normalized["objects"][0]["w"]), (2, 58))
+        preview = studio.compose(design(small), app.DEFAULT, preview=True)
+        self.assertEqual(preview["qr_decoded"], {"code": True})
+        self.assertIn("Below 3 dots per module", preview["warnings"]["code"])
+        self.assertTrue(layout.symbol_reads(bitmap.crop(studio.bounds(normalized["objects"][0])), small))
+
+    def test_qr_calibration_keeps_exact_modules_on_both_backends(self):
+        for mode in ("modern", "legacy"):
+            with self.subTest(mode=mode):
+                conf = dict(app.DEFAULT, graphics_mode=mode, print_area_dots=198)
+                doc = studio.qr_calibration(conf)
+                design, bitmap = studio.compose(doc, conf)
+                self.assertTrue(studio.encode(bitmap, mode))
+                preview = studio.compose(doc, conf, preview=True)
+                printed = image_from(preview["image"])
+                labels = {item["text"] for item in design["objects"] if item["type"] == "text"}
+                codes = [item for item in design["objects"] if item["type"] == "qr"]
+                self.assertEqual([item["module"] for item in codes], [2, 3, 4, 5, 6])
+                self.assertEqual({(item["text"], item["ecc"]) for item in codes}, {(studio.QR_CALIBRATION_TEXT, "M")})
+                self.assertEqual(set(preview["warnings"]), {"qr-2"})
+                for code in codes:
+                    n = code["module"]
+                    self.assertIn(f"{n} dots/module | EC M", labels)
+                    self.assertTrue(preview["qr_decoded"][code["id"]])
+                    symbol = printed.crop(studio.bounds(code))
+                    matrix = layout.qr_bitmap(code["text"].encode(), 1, code["ecc"]).get_matrix()
+                    self.assertEqual(symbol.size, (33*n, 33*n))
+                    for y in range(33):
+                        for x in range(33):
+                            dark = 4<=x<29 and 4<=y<29 and matrix[y-4][x-4]
+                            level = 0 if dark else 255
+                            self.assertEqual(symbol.crop((x*n, y*n, (x+1)*n, (y+1)*n)).getextrema(), (level, level))
+        with self.assertRaisesRegex(ValueError, "at least 198 dots"):
+            studio.qr_calibration(dict(app.DEFAULT, print_area_dots=128))
 
     def test_stamp_border_weight_opacity_and_letter_size(self):
         item = obj("stamp", "stamp", 100, 60, 140, 60, text="WARNING", align="center", size=20, weight=6)
@@ -127,7 +173,8 @@ class StudioTests(unittest.TestCase):
         right = obj("qr", "right", 248, 70, 120, 120, text="RIGHT 40C3", module=2, ecc="M")
         right["rotation"] = 90
         preview = studio.compose(design(left, right), app.DEFAULT, preview=True)
-        self.assertEqual(preview["warnings"], {})
+        self.assertEqual(set(preview["warnings"]), {"right"})
+        self.assertIn("Below 3 dots per module", preview["warnings"]["right"])
         final = image_from(preview["image"]).convert("L")
         symbols = layout.zxing().read_barcodes(final)
         self.assertEqual({item.text for item in symbols}, {"LEFT 40C3", "RIGHT 40C3"})

@@ -51,6 +51,7 @@ def mobile_guest(browser, url, root, code):
     expect(page.locator("#challenge-code")).to_have_value(code)
     assert urlsplit(page.url).fragment == "fines"
     expect(page.get_by_role("link", name="Settings")).to_be_hidden()
+    expect(page.get_by_role("button", name="Print QR calibration")).to_be_hidden()
     page.get_by_role("link", name="Receipt Designer", exact=True).click()
     expect(page.locator("#challenge-code")).to_have_value(code)
     page.get_by_role("button", name="Add receipt element").click()
@@ -127,6 +128,15 @@ def desktop_admin(browser, url):
     page.get_by_role("button", name="Edit / Reprint").first.click()
     expect(page.locator(".line-editor").nth(4).get_by_alt_text("Thermal image preview")).to_be_visible()
     expect(page.locator(".line-editor").last.get_by_label("Content")).to_have_value("FMI PRINT PET")
+    page.get_by_role("link", name="Settings").click()
+    page.get_by_role("button", name="Print QR calibration").click()
+    expect(page.locator("#flash")).to_contain_text("Dry run queued as job")
+    page.get_by_role("link", name="Print History").click()
+    page.get_by_role("button", name="Refresh history").click()
+    expect(page.locator("#history-list")).to_contain_text("QR CALIBRATION")
+    page.get_by_role("button", name="View print").first.click()
+    for module in range(2, 7):
+        expect(page.locator("#history-text")).to_contain_text(f"{module} dots/module · EC M")
     assert not errors, errors
     context.close()
 

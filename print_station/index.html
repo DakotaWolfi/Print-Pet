@@ -191,7 +191,9 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <p id="owner-pass" class="big" style="overflow-wrap:anywhere"></p><a id="owner-pass-link" hidden>Open shareable guest link</a>
 <img id="owner-pass-qr" alt="Temporary print pass QR code" hidden style="display:block;max-width:180px;background:white">
 <div id="pass-list"></div></section><section class="card" id="printer-details" hidden><h2>Printer diagnostics</h2>
-<dl id="diagnostics-list"></dl><button class="secondary" id="refresh-diagnostics" type="button">Refresh diagnostics</button></section>
+<dl id="diagnostics-list"></dl><div class="controls"><button class="secondary" id="refresh-diagnostics" type="button">Refresh diagnostics</button>
+<button class="secondary" id="qr-calibration" type="button">Print QR calibration</button></div>
+<p class="small">Scan the five labelled samples at the current printer density. Start with 4 dots per module and compare repeat scans.</p></section>
 
 <div class="card"><h2>Header image</h2><img id="logo" src="/api/logo" alt="Header image" onerror="this.hidden=true">
 <label>Upload logo (administrator)<input type="file" id="upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff"></label>
@@ -473,9 +475,17 @@ $('#history-unlock').onclick=async()=>{if(!secureAdmin)return notice('HTTPS requ
   renderHistory(data.jobs);
   notice('Private history unlocked');
 }catch(e){notice('Access denied: '+e.message,true)}};
-function renderHistory(jobs){historyJobs=jobs;const list=$('#history-list');list.replaceChildren();for(const job of jobs){const row=document.createElement('div');row.className='history-item';const left=document.createElement('div');const date=new Date(job.created*1000).toLocaleString();left.textContent='#'+job.id+' · '+date+' · '+(job.receipt.design_mode==='studio'?'MEME STUDIO':job.kind.toUpperCase())+' · '+job.state.toUpperCase()+(job.error?' · '+job.error:'');const b=document.createElement('button');b.className='secondary';b.textContent='View print';b.onclick=()=>showPrint(job);const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit / Reprint';edit.onclick=()=>loadJob(job);row.append(left,b,edit);list.appendChild(row)}if(!jobs.length)list.textContent='No jobs yet'}
+function renderHistory(jobs){historyJobs=jobs;const list=$('#history-list');list.replaceChildren();for(const job of jobs){const row=document.createElement('div');row.className='history-item';const left=document.createElement('div');const date=new Date(job.created*1000).toLocaleString();const type=job.receipt.calibration==='qr'?'QR CALIBRATION':job.receipt.design_mode==='studio'?'MEME STUDIO':job.kind.toUpperCase();left.textContent='#'+job.id+' · '+date+' · '+type+' · '+job.state.toUpperCase()+(job.error?' · '+job.error:'');const b=document.createElement('button');b.className='secondary';b.textContent='View print';b.onclick=()=>showPrint(job);const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit / Reprint';edit.onclick=()=>loadJob(job);row.append(left,b,edit);list.appendChild(row)}if(!jobs.length)list.textContent='No jobs yet'}
 $('#load-history').onclick=async()=>{if(!historyUnlocked)return notice('Unlock history first',true);try{const data=await api('/api/history');renderHistory(data.jobs);notice('History loaded')}catch(err){notice(err.message,true)}};
-function showPrint(job){$('#history-detail').hidden=false;$('#history-meta').textContent='Job #'+job.id+' · '+new Date(job.created*1000).toLocaleString()+' · '+job.state+' · Source IP: '+(job.source_ip||'not recorded')+' · Reverse DNS: '+(job.reverse_dns||'not available')+' · Browser / OS: '+(job.user_agent||'not recorded');$('#history-text').textContent=job.receipt.rendered_text||'(Exact print text unavailable for this old record)';}
+function showPrint(job){
+ $('#history-detail').hidden=false;
+ $('#history-meta').textContent='Job #'+job.id+' · '+new Date(job.created*1000).toLocaleString()+' · '+job.state+' · Source IP: '+(job.source_ip||'not recorded')+' · Reverse DNS: '+(job.reverse_dns||'not available')+' · Browser / OS: '+(job.user_agent||'not recorded');
+ const receipt=job.receipt;
+ const symbols=(receipt.design?.objects||receipt.lines||[]).filter(item=>item.type==='qr');
+ const settings=symbols.map((item,index)=>`QR ${index+1}: ${item.module??'unknown'} dots/module · EC ${item.ecc??'unknown'}`);
+ const content=receipt.rendered_text||'(Exact print text unavailable for this old record)';
+ $('#history-text').textContent=settings.length?settings.join('\n')+'\n\n'+content:content;
+}
 function loadJob(job){const data=job.receipt;if(data.design_mode==='studio'){loadStudioDesign(data.design);location.hash='studio'}else if(job.kind==='custom'){const f=$('#custom');f.elements.title.value=data.title;f.elements.subtitle.value=data.subtitle;f.elements.footer.value=data.footer;$('#lines').replaceChildren();for(const item of data.lines)makeRow(item);drawCustom();location.hash='custom'}else if(data.custom_fine){const f=$('#custom-fine');for(const k of ['fine_title','fine_status','name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawCustomFine();location.hash='custom-fine'}else{const f=$('#fine');for(const k of ['name','issuer','location','offence','amount','currency','message'])if(f.elements[k])f.elements[k].value=data[k]??'';drawFine();location.hash='fines'}notice('Loaded job #'+job.id+' into editor; printing creates a new history entry')}
 async function unlockSettings(silent=false){
  if(!secureAdmin)return;
@@ -617,6 +627,16 @@ $('#issue-pass-form').onsubmit=async e=>{
 };
 $('#probe').onclick=()=>refreshDiagnostics(true);
 $('#refresh-diagnostics').onclick=async e=>{const b=e.currentTarget;b.disabled=true;await refreshDiagnostics(true);b.disabled=false};
+$('#qr-calibration').onclick=async e=>{
+ const button=e.currentTarget;button.disabled=true;
+ try{
+  const job=await api('/api/qr/calibration','POST',{});
+  const mode=settings.dry_run?'Dry run queued':'QR calibration queued';
+  notice(mode+' as job #'+job.id);
+  refresh();
+ }catch(err){notice(err.message,true)}
+ finally{button.disabled=false}
+};
 $('#refresh-passes').onclick=refreshPasses;
 $('#upload').onchange=async()=>{const file=$('#upload').files[0];if(!file)return;if(file.size>1500000)return notice('Max file size is 1.5MB',true);const encoded=await new Promise((res,rej)=>{const reader=new FileReader();reader.onload=()=>res(reader.result.split(',')[1]);reader.onerror=rej;reader.readAsDataURL(file)});try{await api('/api/logo','POST',{data:encoded});$('#logo').hidden=false;$('#logo').src='/api/logo?v='+Date.now();notice('Logo uploaded')}catch(err){notice(err.message,true)}};
 $('#remove-logo').onclick=async()=>{try{await api('/api/logo/remove','POST',{});$('#logo').hidden=true;notice('Logo removed')}catch(err){notice(err.message,true)}};

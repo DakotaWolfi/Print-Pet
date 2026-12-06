@@ -89,5 +89,12 @@ class TestAdminTransport(unittest.TestCase):
         self.assertEqual(self.request(self.secure,"api/settings"),403)
         self.assertEqual(self.request(self.secure,"api/settings",forwarded="https"),200)
 
+    def test_qr_calibration_requires_admin_on_secure_listener(self):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.secure.server_port}/api/qr/calibration",
+            data=b"{}", headers={"Content-Type": "application/json", "X-Forwarded-Proto": "https"})
+        with self.assertRaises(urllib.error.HTTPError) as result:
+            urllib.request.urlopen(request, timeout=2)
+        self.assertEqual(result.exception.code, 403)
+
 if __name__=="__main__":
     unittest.main()

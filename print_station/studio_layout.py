@@ -18,6 +18,11 @@ MAX_HEIGHT = 12_000  # document limit, in printer dots
 MAX_LAYER_WIDTH = 4096
 MAX_LAYER_HEIGHT = 6000
 WORKSPACE_OVERHANG = 4096
+QR_DEFAULT_MODULE = 4
+QR_SMALL_MODULE = 3
+QR_QUIET_MODULES = receipt.symbol_quiet("qr", 1)
+QR_CALIBRATION_TEXT = "FMI QR CALIBRATION 01"
+QR_CALIBRATION_ECC = "M"
 LINEAR = {"code128", "ean13"}
 TEXT = {"text", "stamp"}
 SHAPES = receipt.SHAPES | {"rectangle", "ellipse"}
@@ -76,7 +81,7 @@ def validate_item(entry):
         if item["rotation"] % 90:
             raise ValueError("Barcodes rotate in 90-degree steps")
         item.update(text=string(entry, "text", receipt.BARCODE_LIMITS[typ]),
-                    module=receipt.integer(entry, "module", 2, 1, 8),
+                    module=receipt.integer(entry, "module", QR_DEFAULT_MODULE if typ == "qr" else 2, 1, 8),
                     ecc=receipt.choice(entry, "ecc", "M", receipt.QR_EC),
                     aztec_ecc=receipt.integer(entry, "aztec_ecc", 23, 5, 95),
                     hri=receipt.boolean(entry, "hri"))
@@ -217,8 +222,35 @@ def text_bitmap(item, image):
 @lru_cache(maxsize=64)
 def qr_modules(text, ecc):
     if not text.strip():
-        return 29  # Version 1: 21 symbol modules and four quiet modules per side.
-    return receipt.qr_bitmap(receipt.barcode_text("qr", text), 1, ecc).modules_count + 8
+        return 21 + 2 * QR_QUIET_MODULES
+    return receipt.qr_bitmap(receipt.barcode_text("qr", text), 1, ecc).modules_count + 2 * QR_QUIET_MODULES
+
+
+def qr_calibration(conf):
+    """The same encoded symbol five times through the normal Studio raster path."""
+    _, width = receipt.dimensions(conf)
+    modules = qr_modules(QR_CALIBRATION_TEXT, QR_CALIBRATION_ECC)
+    if modules * 6 > width:
+        raise ValueError(f"QR calibration needs a printable width of at least {modules * 6} dots")
+    objects = []
+    y = 10
+
+    def label(ident, text, height=28, size=15):
+        nonlocal y
+        objects.append({"type": "text", "id": ident, "text": text, "align": "center", "size": size,
+                        "x": width / 2, "y": y + height / 2, "w": width, "h": height})
+        y += height
+
+    label("heading", "QR calibration", 36, 20)
+    for module in range(2, 7):
+        label(f"label-{module}", f"{module} dots/module | EC {QR_CALIBRATION_ECC}")
+        side = modules * module
+        objects.append({"type": "qr", "id": f"qr-{module}", "text": QR_CALIBRATION_TEXT,
+                        "ecc": QR_CALIBRATION_ECC, "module": module, "compact": True,
+                        "x": width / 2, "y": y + side / 2, "w": side, "h": side})
+        y += side + 12
+    label("note", "Scan at current density.\nCompare repeat scans.", 48, 14)
+    return {"version": VERSION, "width": width, "title": "QR calibration", "length": y, "objects": objects}
 
 
 def barcode_tile(item):
@@ -228,13 +260,18 @@ def barcode_tile(item):
     transparent = item.get("transparent", False)
     canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0) if transparent else "white")
     if transparent:
+        if item["type"] == "qr":
+            quiet = QR_QUIET_MODULES * item["module"]
+            right, bottom = x + ink.width, y + ink.height
+            canvas.paste((255, 255, 255, 255), (x, y, right, bottom))
+            canvas.paste((0, 0, 0, 0), (x+quiet, y+quiet, right-quiet, bottom-quiet))
         canvas.paste((0, 0, 0, 255), (x, y, x+ink.width, y+ink.height), ImageOps.invert(ink.convert("L")))
     else:
         canvas.paste(ink.convert("RGBA"), (x, y))
     return canvas, (x, y, x+ink.width, y+ink.height), ink
 
 
-def barcode_warning(final, item, footprint, ink):
+def barcode_warning(final, item, footprint, ink, decoded):
     oriented = final.rotate(item["rotation"], expand=True)
     x, y, right, bottom = footprint
     raster = oriented.crop(footprint)
@@ -243,10 +280,8 @@ def barcode_warning(final, item, footprint, ink):
             oriented.crop((x, bottom-quiet, right, bottom)), oriented.crop((x, y, x+quiet, bottom)),
             oriented.crop((right-quiet, y, right, bottom)))):
         return "Artwork enters this code’s required quiet zone. It may not scan."
-    if not receipt.symbol_reads(final, item):
-        return "Could not verify this code in the final thermal image. Try larger modules or more blank space."
-    if item["type"] == "qr" and item["module"] < 2:
-        return "One-dot modules may be unreliable on thermal paper. Increase the module size."
+    if not decoded:
+        return "Digital raster decode failed. Try larger modules or more blank space."
     if item.get("transparent") and ImageChops.logical_and(ink, ImageOps.invert(raster.convert("L")).convert("1")).getbbox():
         return "Artwork shows through light areas of this code. Check readability before printing."
     return None
@@ -386,6 +421,7 @@ def compose(document, conf, *, preview=False):
     safe = Image.new("1", bitmap.size, 1)
     for y, part in enumerate(strips(bitmap)):
         safe.paste(graphics.thermal_preview(part, conf["graphics_mode"]), (0, y * graphics.MAX_HEIGHT))
+    qr_decoded = {}
     for index, (item, box) in enumerate(zip(objects, clipped)):
         if item["type"] not in receipt.BARCODES or item["id"] in warnings:
             continue
@@ -396,11 +432,20 @@ def compose(document, conf, *, preview=False):
         if any(later[0] < later[2] and later[1] < later[3] and intersects(box, later)
                for later in clipped[index + 1:]):
             warnings[ident] = "A higher layer overlaps this code or its quiet area. It may not scan."
-        warning = barcode_warning(safe.crop(box), item, *symbols[ident])
+        final = safe.crop(box)
+        decoded = receipt.symbol_reads(final, item)
+        if item["type"] == "qr":
+            qr_decoded[ident] = decoded
+        warning = barcode_warning(final, item, *symbols[ident], decoded)
         if warning:
             warnings[ident] = warning
+    for item in objects:
+        if item["type"] == "qr" and item["module"] < QR_SMALL_MODULE and item["text"].strip():
+            ident = item["id"]
+            caution = f"Below {QR_SMALL_MODULE} dots per module. Use {QR_DEFAULT_MODULE} for more reliable printing."
+            warnings[ident] = (warnings[ident] + " " if ident in warnings else "") + caution
     return {"image": png(safe), "tiles": tiles, "warnings": warnings, "capacities": capacities,
-            "qr_sizes": qr_sizes, "width": width, "height": length}
+            "qr_sizes": qr_sizes, "qr_decoded": qr_decoded, "width": width, "height": length}
 
 
 def convert(payload, conf, logo=None):

@@ -217,6 +217,31 @@ class PassHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("/api/history")[0], 403)
         self.assertEqual(self.request("/api/history", admin=True)[0], 200)
 
+    def test_calibration_uses_admin_queue_without_consuming_guest_credentials(self):
+        issued = self.issue()
+        self.conf["challenge_enabled"] = True
+        path = "/api/qr/calibration"
+        self.assertEqual(self.request(path, {}, headers={"X-Forwarded-Proto": "https", "X-FMI-Admin": "test-operator"})[0], 403)
+        self.assertEqual(self.request(path, {}, admin=True, headers={"Origin": "https://foreign.invalid"})[0], 403)
+        self.assertEqual(self.request(path, {"print_pass": issued["token"]}, admin=True)[0], 400)
+        for condition in ("cover_open", "recovery_required"):
+            with patch.object(app, "printer_snapshot", return_value={"connection": condition}):
+                self.assertEqual(self.request(path, {}, admin=True)[0], 503)
+        self.assertTrue(app.jobs.empty())
+        before = self.conf.copy()
+        status, queued = self.request(path, {}, admin=True)
+        self.assertEqual(status, 202)
+        self.assertFalse(queued["guest_code_used"])
+        self.assertEqual(receipt_store.passes()[0]["remaining"], 3)
+        payload = receipt_store.get_job(queued["id"])["receipt"]
+        self.assertEqual((payload["calibration"], payload["design_mode"]), ("qr", "studio"))
+        self.assertEqual([item["module"] for item in payload["design"]["objects"] if item["type"] == "qr"], list(range(2, 7)))
+        job_id, raw, config = app.jobs.get_nowait()
+        self.assertEqual(job_id, queued["id"])
+        self.assertIn(b"\x1d(L", raw)
+        self.assertFalse(config["logo_enabled"])
+        self.assertEqual(self.conf, before)
+
     def test_printer_unavailability_is_json_and_does_not_debit(self):
         token = self.issue()["token"]
         for condition in ("printer_unreachable", "cover_open", "paper_empty", "recovery_required"):

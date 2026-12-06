@@ -4,7 +4,7 @@ const studioTypes={text:'Text',stamp:'Warning stamp',image:'Photo',qr:'QR Code',
  datamatrix:'DataMatrix',aztec:'Aztec',frame:'Frame',rectangle:'Rectangle',ellipse:'Ellipse',
  line:'Horizontal line',vertical:'Vertical line',separator:'Separator'};
 const studioLimits={max_height_dots:12000,max_layer_width:4096,max_layer_height:6000,
- max_layer_pixels:3000000,workspace_overhang:4096,dpi:180};
+ max_layer_pixels:3000000,workspace_overhang:4096,dpi:180,qr_default_module:4,qr_small_module:3,qr_quiet_modules:4};
 const studioStartingPaper=240;
 const studioExtensionMm=100;
 const studioMaxObjects=82;
@@ -17,7 +17,7 @@ let previewAt=-1;
 let insertingPhoto=false;
 let studioPress,studioDrag,studioEdgeFrame=0;
 let studioView,studioEditScroll,studioResizeLength;
-let studioQrSizes={};
+let studioQrSizes={},studioQrDecoded={};
 
 function studioId(){
  const bits=new Uint32Array(2);crypto.getRandomValues(bits);
@@ -120,17 +120,18 @@ function studioNew(kind,patch={}){
  if(studioClean)toggleStudioPreview();
  const docWidth=artwork.width;
  const isCode=barcodeTypes.has(kind);
- const w=Math.min(docWidth, isCode?(kind==='qr'?87:linearTypes.has(kind)?270:120):kind==='stamp'?Math.min(180,docWidth*.9):196);
+ const initialQrSize=(21+2*studioLimits.qr_quiet_modules)*studioLimits.qr_default_module;
+ const w=Math.min(docWidth, isCode?(kind==='qr'?initialQrSize:linearTypes.has(kind)?270:120):kind==='stamp'?Math.min(180,docWidth*.9):196);
  const h=isCode?(linearTypes.has(kind)?84:w):kind==='text'?70:kind==='stamp'?58:kind==='line'||kind==='separator'?14:90;
  let item={id:studioId(),type:kind,x:docWidth/2,y:Math.max(50,studioLength()/2),w,h,rotation:kind==='stamp'?350:0,...patch};
- if(isCode)Object.assign(item,{text:kind==='ean13'?'':(patch.text||''),module:kind==='qr'?3:2,ecc:'M',aztec_ecc:23,hri:false,
+ if(isCode)Object.assign(item,{text:kind==='ean13'?'':(patch.text||''),module:kind==='qr'?studioLimits.qr_default_module:2,ecc:'M',aztec_ecc:23,hri:false,
   ...(kind==='qr'?{compact:true}:{}),...patch});
  else if(kind==='text'||kind==='stamp')Object.assign(item,{text:kind==='stamp'?'WARNING':'Your text',size:kind==='stamp'?Math.min(25,Math.floor(w/6)):28,
   font:'sans',align:kind==='stamp'?'center':'left',bold:kind==='stamp',underline:false,inverse:false,opaque:false,
   ...(kind==='stamp'?{border:true,weight:3}:{}),...patch});
  else if(shapeTypes.has(kind)||kind==='rectangle'||kind==='ellipse')Object.assign(item,{weight:3,filled:false,opaque:false,...patch});
  if(kind==='vertical')item.w=12;
- if(!artwork.objects.length||kind==='image')item.y=Math.max(item.y,boxFor(item).h+10);
+ if(!artwork.objects.length||kind==='image'||kind==='qr')item.y=Math.max(item.y,boxFor(item).h+10);
  if(studioOptions.prevent)item.y=studioLength()+boxFor(item).h+6;
  const placed=place(item);
  if(!placed)return notice('There is no room for this layer within the workspace and layer size limits.',true);
@@ -234,7 +235,11 @@ function studioPanel(){
   const info=document.createElement('p');info.className='barcode-feedback';info.id='studio-code-feedback';properties.insertBefore(info,fields);
   field('Module size','module',{type:'number',min:item.compact?2:1,max:8});
   field('Transparent background','transparent',{type:'checkbox'});
-  if(item.type==='qr')field('Error correction','ecc',{choices:{L:'L · Low',M:'M · Medium',Q:'Q · Quartile',H:'H · High'}});
+  if(item.type==='qr'){
+   field('Error correction','ecc',{choices:{L:'L · Low',M:'M · Medium',Q:'Q · Quartile',H:'H · High'}});
+   const qrSize=document.createElement('p');qrSize.className='small';qrSize.id='studio-qr-size';fields.after(qrSize);
+   const qrCheck=document.createElement('p');qrCheck.className='small';qrCheck.id='studio-qr-check';qrCheck.setAttribute('role','status');qrSize.after(qrCheck);
+  }
   if(item.type==='aztec')field('Error correction (%)','aztec_ecc',{type:'number',min:5,max:95});
   if(linearTypes.has(item.type))field('Show code text','hri',{type:'checkbox'});
   studioBarcodeStatus(item);
@@ -276,6 +281,20 @@ function studioBarcodeStatus(item){
  node.textContent=problem||(over?count+' · '+(bytes-capacity)+' bytes over':
   count+(item.type==='qr'&&Number.isInteger(capacity)?' · '+Math.max(0,capacity-bytes)+' bytes left':''));
  node.classList.toggle('error',Boolean(problem||over));
+ if(item.type==='qr'){
+  const target=studioLimits.qr_default_module,quiet=studioLimits.qr_quiet_modules;
+  const total=studioQrSizes[item.id]||21+2*quiet;
+  const mm=(modules,dots)=>(modules*dots*25.4/studioLimits.dpi).toFixed(1)+' mm';
+  const size=$('#studio-qr-size'),check=$('#studio-qr-check');
+  const small=item.module<studioLimits.qr_small_module;
+  size.textContent=`${item.module} dots/module · ${mm(total-2*quiet,item.module)} symbol · ${mm(total,item.module)} with quiet zone. `+
+   `Recommended minimum at ${target} dots/module: ${mm(total-2*quiet,target)} symbol, ${mm(total,target)} including quiet zone.`;
+  size.classList.toggle('error',small);
+  const decoded=previewAt===studioEpoch?studioQrDecoded[item.id]:undefined;
+  check.textContent=decoded===true?'Digital raster decoded. Confirm by scanning the printed QR.':
+   decoded===false?'Digital raster did not decode.':previewAt===studioEpoch?'Digital raster check unavailable for this layout.':'Digital raster check pending.';
+  if(!item.text?.trim())check.textContent='';
+ }
 }
 function studioObjectWarning(){
  const warning=$('#studio-object-warning');
@@ -672,6 +691,8 @@ function showStudio(){
 function scheduleStudio(){
  const version=++studioEpoch;
  previewAt=-1;
+ const item=activeObject();
+ if(item?.type==='qr')studioBarcodeStatus(item);
  $('#studio-render').textContent=artwork.objects.length?'Updating thermal preview…':'';
  clearTimeout(studioRenderTimer);
  if(!artwork.objects.length){
@@ -694,6 +715,7 @@ async function previewStudio(version){
   if(studioEpoch!==version)return;
   studioTiles=new Map(ready);
   studioQrSizes=data.qr_sizes||{};
+  studioQrDecoded=data.qr_decoded||{};
   studioWarnings=data.warnings||{};studioCapacities=data.capacities||{};
   const thermal=$('#studio-thermal');
   thermal.src=image.src;
@@ -831,7 +853,7 @@ function checkedDesign(doc){
 function loadStudioDesign(design){
  const doc=checkedDesign(design);
  studioTiles.clear();studioWarnings={};studioCapacities={};
- studioQrSizes={};
+ studioQrSizes={};studioQrDecoded={};
  commitStudio(doc,null);
  if(studioClean)toggleStudioPreview();
 }

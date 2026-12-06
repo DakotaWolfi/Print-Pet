@@ -871,6 +871,9 @@ class Handler(BaseHTTPRequestHandler):
                                                  "max_layer_height": studio_layout.MAX_LAYER_HEIGHT,
                                                  "max_layer_pixels": studio_layout.MAX_PIXELS,
                                                  "workspace_overhang": studio_layout.WORKSPACE_OVERHANG,
+                                                 "qr_default_module": studio_layout.QR_DEFAULT_MODULE,
+                                                 "qr_small_module": studio_layout.QR_SMALL_MODULE,
+                                                 "qr_quiet_modules": studio_layout.QR_QUIET_MODULES,
                                                  "dpi": graphics.DPI}})
         else: self.reply(404, {"error": "Not found"})
     def diagnostics(self, refresh=False):
@@ -921,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.permitted(): return
         if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered",
                                            "/api/bypass", "/api/passes/revoke", "/api/diagnostics", "/api/barcode/preview",
-                                           "/api/studio", "/api/studio/preview", "/api/studio/convert"):
+                                           "/api/studio", "/api/studio/preview", "/api/studio/convert", "/api/qr/calibration"):
             return self.reply(404, {"error": "Not found"})
         # Same-origin check prevents common cross-site drive-by printing.
         origin = self.headers.get("Origin")
@@ -1148,6 +1151,13 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     IMAGE_PREPARE_SLOTS.release()
                 return self.reply(200, {"message": "Header image saved"})
+            calibration = path == "/api/qr/calibration"
+            if calibration:
+                if not self.require_secure_admin(): return
+                if not admin_allowed(self):
+                    return self.reply(403, {"error": "Admin token required"})
+                if payload:
+                    return self.reply(400, {"error": "QR calibration takes no print options"})
             # Internal NFC mailbox bridge: only localhost callers presenting
             # the exact provisioned secret bypass the visitor challenge.
             # This header is NEVER accepted over the public HTTP interface.
@@ -1164,7 +1174,7 @@ class Handler(BaseHTTPRequestHandler):
             entered = payload.get("challenge_code", "")
             if not nfc_owner and pass_value != "":
                 print_pass.digest(pass_value)  # reject malformed or obsolete legacy passes
-            if not nfc_owner and not pass_value and self.conf["challenge_enabled"]:
+            if not calibration and not nfc_owner and not pass_value and self.conf["challenge_enabled"]:
                 try:
                     valid = challenge.check_display_code(challenge.get_key(), entered)
                 except (OSError, ValueError):
@@ -1175,17 +1185,20 @@ class Handler(BaseHTTPRequestHandler):
             if state["connection"] in printer_status.CONDITIONS:
                 raise printer_status.PrinterError(state["connection"])
             conf = self.conf.copy()
-            studio = path == "/api/studio"
+            studio = path == "/api/studio" or calibration
             kind = "custom" if path == "/api/custom" or studio else "fine"
             if kind == "custom":
                 if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
                     return self.reply(429, {"error": "Receipt renderer busy. Try again shortly."})
                 try:
                     if studio:
-                        design, bitmap = studio_layout.compose(payload.get("design"), conf)
+                        document = studio_layout.qr_calibration(conf) if calibration else payload.get("design")
+                        design, bitmap = studio_layout.compose(document, conf)
                         raw = studio_layout.encode(bitmap, conf["graphics_mode"])
                         conf["studio_print_dots"] = bitmap.height
                         receipt = {"design_mode": "studio", "design": design}
+                        if calibration:
+                            receipt["calibration"] = "qr"
                         conf["logo_enabled"] = False  # Artwork explicitly positions its own logo.
                     else:
                         receipt = validate_custom(payload, conf, decode_images=False)
@@ -1247,7 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
 
             with lock:
                 now = time.monotonic()
-                guest_code = self.conf["challenge_enabled"] and not nfc_owner and not pass_value
+                guest_code = self.conf["challenge_enabled"] and not calibration and not nfc_owner and not pass_value
                 if guest_code:
                     secret = challenge.get_key()
                     if not challenge.check_display_code(secret, entered):
