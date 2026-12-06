@@ -232,8 +232,8 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
  if(!asset?.blob)return notice('Choose an image file to edit',true);
  let {blob:source,packed:packedSource}=asset;
  if(!source.size)return notice('The selected photo is empty or unavailable. Choose a locally saved photo.',true);
- if(source.size>Number(settings.max_image_upload_mib)*1024*1024)
-  return notice('Photo exceeds the '+settings.max_image_upload_mib+' MiB upload limit. Share a smaller copy.',true);
+ const uploadLimit=Number(settings.max_image_upload_mib)*1024*1024;
+ if(source.size>128*1024*1024)return notice('Photo exceeds the 128 MiB safety limit.',true);
  // Materialize Android content-provider files before delayed preview requests.
  // A memory-backed Blob no longer depends on the gallery's temporary URI.
  if(replacement){
@@ -248,6 +248,32 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
    if(!bytes||bytes.byteLength!==source.size)throw Error('Incomplete file read');
    source=new Blob([bytes],{type:source.type||'application/octet-stream'});
   }catch(error){return notice('Photo read failed: '+(error.name||'Error')+' — '+error.message,true)}
+ }
+ // Oversized compressed files are reduced locally, keeping the station's bounded upload API.
+ if(source.size>uploadLimit){
+  let bitmap;
+  try{
+   bitmap=await createImageBitmap(source,{imageOrientation:'from-image'});
+   const scale=Math.min(1,4096/Math.max(bitmap.width,bitmap.height));
+   const canvas=document.createElement('canvas');
+   canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+   canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+   const ctx=canvas.getContext('2d');
+   ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+   bitmap.close();bitmap=null;
+   for(let attempt=0;attempt<8;attempt++){
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',0.88));
+    if(blob&&blob.size<=uploadLimit){source=blob;break}
+    const smaller=document.createElement('canvas');
+    smaller.width=Math.max(1,Math.floor(canvas.width*.7));
+    smaller.height=Math.max(1,Math.floor(canvas.height*.7));
+    smaller.getContext('2d').drawImage(canvas,0,0,smaller.width,smaller.height);
+    canvas.width=smaller.width;canvas.height=smaller.height;
+    canvas.getContext('2d').drawImage(smaller,0,0);
+   }
+   if(source.size>uploadLimit)throw Error('Could not reduce photo to the station upload budget');
+  }catch(error){return notice('Large photo preparation failed: '+error.message,true)}
+  finally{if(bitmap)bitmap.close()}
  }
  const options={...imageDefaults};
  if(!replacement&&row.source)Object.assign(options,row.imageOptions);
