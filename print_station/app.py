@@ -459,7 +459,7 @@ def printer_destination(conf):
 def printer_interface(conf):
     """Find the configured adapter or the unique wired interface owning 10.88.77.1."""
     try:
-        data = subprocess.check_output(["ip", "-j", "-4", "address", "show"], text=True, timeout=1,
+        data = subprocess.check_output(["ip", "-j", "address", "show"], text=True, timeout=1,
                                        stderr=subprocess.DEVNULL)
         links = json.loads(data)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
