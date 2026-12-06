@@ -103,7 +103,7 @@ def record(kind, payload, source_ip="", user_agent="", token=None, finalize=None
 
 def issue_pass(token, maximum, seconds, now=None):
     now = time.time() if now is None else now
-    deadline = now + seconds
+    deadline = 0 if seconds is None else now + seconds  # 0 means no expiry
     with transaction() as db:
         cursor = db.execute("INSERT INTO print_passes(token_hash,created,expires,maximum,remaining) VALUES(?,?,?,?,?)",
                             (print_pass.digest(token), now, deadline, maximum, maximum))
@@ -114,7 +114,7 @@ def passes(now=None):
     now = time.time() if now is None else now
     with transaction() as db:
         rows = db.execute("""SELECT id, created, expires, maximum, remaining, revoked FROM print_passes
-            ORDER BY (revoked=0 AND expires>? AND remaining>0) DESC, id DESC LIMIT 200""", (now,)).fetchall()
+            ORDER BY (revoked=0 AND (expires=0 OR expires>?) AND remaining>0) DESC, id DESC LIMIT 200""", (now,)).fetchall()
     return [{**dict(row), "state": print_pass.state(row, now)} for row in rows]
 
 
