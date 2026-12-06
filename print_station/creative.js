@@ -102,10 +102,9 @@ function makeRow(item={type:'text'}) {
   updateRowImage(row);
  }
  type.onchange=()=>updateFields({text:row.querySelector('[data-item=text]').value,label:row.querySelector('[data-item=label]').value});
- row.querySelector('.item-upload').onchange=e=>{
-  const file=e.target.files[0];
-  if(file)openImageEditor(row,file);
-  e.target.value='';
+ row.querySelector('.item-upload').onchange=async e=>{
+  const input=e.target,file=input.files[0];
+  try{if(file)await openImageEditor(row,file)}finally{input.value=''}
  };
  row.querySelector('.edit-image').onclick=()=>openImageEditor(row);
  row.querySelector('.remove').onclick=()=>{row.remove();drawCustom()};
@@ -231,10 +230,25 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
  try{asset=replacement?{blob:replacement,packed:false}:await imageSource(row)}
  catch{return notice('This image could not be read. Choose a replacement image.',true)}
  if(!asset?.blob)return notice('Choose an image file to edit',true);
- const {blob:source,packed:packedSource}=asset;
+ let {blob:source,packed:packedSource}=asset;
  if(!source.size)return notice('The selected photo is empty or unavailable. Choose a locally saved photo.',true);
  if(source.size>Number(settings.max_image_upload_mib)*1024*1024)
   return notice('Photo exceeds the '+settings.max_image_upload_mib+' MiB upload limit. Share a smaller copy.',true);
+ // Materialize Android content-provider files before delayed preview requests.
+ // A memory-backed Blob no longer depends on the gallery's temporary URI.
+ if(replacement){
+  try{
+   const bytes=await new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(reader.error||Error('File read failed'));
+    reader.onabort=()=>reject(Error('File read cancelled'));
+    reader.readAsArrayBuffer(source);
+   });
+   if(!bytes||bytes.byteLength!==source.size)throw Error('Incomplete file read');
+   source=new Blob([bytes],{type:source.type||'application/octet-stream'});
+  }catch(error){return notice('Photo read failed: '+(error.name||'Error')+' — '+error.message,true)}
+ }
  const options={...imageDefaults};
  if(!replacement&&row.source)Object.assign(options,row.imageOptions);
  else if(!replacement&&row.image)Object.assign(options,{
@@ -383,7 +397,7 @@ async function requestThermalImage(current){
    current.apply=false;
    $('#apply-image').textContent='Apply image';
    const message=err.name==='AbortError'?'Photo upload timed out. Check your connection to Print Pet and retry.':
-    err instanceof TypeError?'The browser could not read or send the selected photo. Save it locally, then select it again.':err.message;
+    err instanceof TypeError?'Photo request failed: '+err.message+' (check connection and retry).':err.message;
    $('#image-preview-status').textContent=message;
    if(current.proxy&&!cropEditor.source)$('#crop-hint').textContent=message;
    $('#apply-image').disabled=true;
