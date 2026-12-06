@@ -89,8 +89,14 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <section class="panel" id="page-settings" hidden><div class="grid"><div class="card"><h2>Station settings</h2>
 <label>Administrator token<input id="token" type="password" autocomplete="off" placeholder="From private config.json"></label>
 <p id="printer-recovery-warning" class="error" hidden>Printer print stream may be corrupted. Power-cycle the Epson before clearing the recovery lock.</p><div class="controls"><button id="printer-recovered" class="secondary" type="button" hidden>I power-cycled the printer — resume printing</button></div><div class="controls"><button id="load-settings">Unlock / remember this browser</button><button id="admin-logout" class="secondary" type="button">Forget this browser</button><button id="probe" class="secondary">Test printer connection</button></div>
-<form id="settings-form" hidden><div class="two"><label>Printer IP<input name="printer_host"></label><label>Printer port<input name="printer_port" type="number"></label></div>
-<label>Printer MAC (optional)<input name="printer_mac" placeholder="Leave blank for automatic printer selection" pattern="([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}"></label><p class="small">Leave blank to print to a reachable Epson-like device on the dedicated printer network. To pin one printer, enter its MAC address. Detection uses printer hostnames and TCP port 9100; unsupported models may need a manual MAC.</p><div class="two"><label>Printer mDNS name (optional)<input name="printer_mdns_name" placeholder="Printer-79EB5F.local"></label><label>Dedicated Ethernet interface<input name="printer_interface" placeholder="Auto-detect dedicated Ethernet"></label></div><p class="small">When both discovery fields are set, the printer is found by hostname on Ethernet; its numerical IP can change.</p><label>Header<input name="station_name"></label><label>Subtitle<input name="subtitle"></label><label>Footer<textarea name="footer"></textarea></label>
+<form id="settings-form" hidden>
+<h3>Printer connection</h3>
+<p id="printer-discovery-mode" class="small">Automatic discovery on dedicated Ethernet</p>
+<p id="printer-discovery-result" role="status" style="overflow-wrap:anywhere">Waiting for printer diagnostics…</p>
+<details id="printer-network-advanced" style="margin-bottom:14px"><summary style="cursor:pointer;color:var(--blue)">Advanced network settings</summary>
+<p class="small">Normally no manual configuration is needed. Leave MAC, mDNS and interface blank for automatic discovery. The saved legacy IP is not used for automatic DHCP discovery.</p>
+<div class="two"><label>Legacy printer IP<input name="printer_host"></label><label>Printer port<input name="printer_port" type="number"></label></div>
+<label>Printer MAC (optional)<input name="printer_mac" placeholder="Leave blank for automatic printer selection" pattern="([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}"></label><p class="small">Leave blank to print to a reachable Epson-like device on the dedicated printer network. To pin one printer, enter its MAC address. Detection uses printer hostnames and TCP port 9100; unsupported models may need a manual MAC.</p><div class="two"><label>Printer mDNS name (optional)<input name="printer_mdns_name" placeholder="Printer-79EB5F.local"></label><label>Dedicated Ethernet interface<input name="printer_interface" placeholder="Auto-detect dedicated Ethernet"></label></div></details><label>Header<input name="station_name"></label><label>Subtitle<input name="subtitle"></label><label>Footer<textarea name="footer"></textarea></label>
 <div class="two"><label>Feed before cut (mm)<input name="feed_mm" type="number" min="0" max="200"></label><label>Logo width (dots)<select name="logo_width"><option>256</option><option>384</option><option>512</option></select></label></div>
 <div class="two"><label>Graphics protocol<select name="graphics_mode"><option value="modern">Modern Epson graphics</option><option value="legacy">Legacy raster</option></select></label>
 <label>Cut mode<select name="cut_mode"><option value="none">No automatic cut</option><option value="partial">Normal partial cut</option><option value="feed_partial">Feed and partial cut</option><option value="paper_saving">Paper-saving partial cut</option></select></label></div>
@@ -403,6 +409,9 @@ async function unlockSettings(silent=false){
      else form.elements[k].value=v;
    }
    form.elements.cut_mode.value=settings.cut_mode||(settings.cut?'partial':'none');
+   $('#printer-network-advanced').open=false;
+   updateDiscoveryMode(settings);
+   $('#printer-discovery-result').textContent='Waiting for printer diagnostics…';
    form.hidden=false;
    $('#printer-details').hidden=false;
    $('#pass-panel').hidden=false;
@@ -422,6 +431,7 @@ $('#admin-logout').onclick=async()=>{
    lockHistory();
    $('#printer-details').hidden=true;$('#pass-panel').hidden=true;
    $('#diagnostics-list').replaceChildren();$('#pass-list').replaceChildren();
+   $('#printer-discovery-result').textContent='Waiting for printer diagnostics…';
    $('#owner-pass').textContent='';
    for(const field of ['#owner-pass-qr','#owner-pass-link']){$(field).hidden=true;$(field).removeAttribute(field.endsWith('qr')?'src':'href')}
    notice('This browser was forgotten');
@@ -432,9 +442,13 @@ $('#settings-form').onsubmit=async e=>{
  const form=e.target,data=Object.fromEntries(new FormData(form));
  for(const k of ['logo_enabled','dry_run','challenge_enabled','pet_draft_reactions'])data[k]=form.elements[k].checked;
  data.cut=data.cut_mode!=='none';
- try{settings=await api('/api/settings','POST',data);notice('Settings saved');drawFine();drawCustomFine();refresh();refreshDiagnostics()}
+ try{settings=await api('/api/settings','POST',data);updateDiscoveryMode(settings);notice('Settings saved');drawFine();drawCustomFine();refresh();refreshDiagnostics()}
  catch(err){notice(err.message,true)}
 };
+function updateDiscoveryMode(conf){
+ const pinned=!!(conf.printer_mac||conf.printer_mdns_name||conf.printer_interface);
+ $('#printer-discovery-mode').textContent=pinned?'Discovery with configured network overrides':'Automatic discovery on dedicated Ethernet';
+}
 function statusName(value){return value?value.replaceAll('_',' '):'Unknown'}
 function dateLabel(value){return value?new Date(value*1000).toLocaleString():'Unknown'}
 function signal(value,yes,no){return value===true?yes:value===false?no:'Unknown'}
@@ -445,6 +459,9 @@ async function refreshDiagnostics(run=false){
    printer_error:'Reachable · printer error',printer_offline:'Reachable · offline',cover_open:'Reachable · cover open',
    paper_empty:'Reachable · paper empty',recovery_required:'Recovery required',busy:'Busy',ready:'Ready',
    unknown:'Printer status unknown',dry_run:'Dry run'};
+  const result=$('#printer-discovery-result');
+  result.textContent=[messages[d.connection]||'Unknown',d.model,d.ip,d.mac,d.interface].filter(Boolean).join(' · ');
+  result.className=d.connection==='ready'?'ok':'muted';
   const rows={
    'Connection':messages[d.connection]||'Unknown','Printer model':d.model,'Model ID':d.model_id,
    'Firmware':d.firmware,'IP address':d.ip,'MAC address':d.mac,'Ethernet interface':d.interface,
