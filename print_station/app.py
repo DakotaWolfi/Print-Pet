@@ -860,6 +860,9 @@ class Handler(BaseHTTPRequestHandler):
         values = {}
         for key in ("pass_max_prints", "pass_duration_minutes"):
             value = payload.get(key, self.conf[key])
+            if key == "pass_duration_minutes" and value is None:
+                values[key] = None
+                continue
             minimum, maximum = SETTINGS_LIMITS[key]
             if type(value) is not int or not minimum <= value <= maximum:
                 return self.reply(400, {"error": f"{key} must be an integer from {minimum} to {maximum}"})
@@ -872,7 +875,7 @@ class Handler(BaseHTTPRequestHandler):
         qr_url = guest_access.authorize_url(url, "pass", token)
         buf = io.BytesIO()
         qrcode.make(qr_url).save(buf, format="PNG")
-        record = receipt_store.issue_pass(token, values["pass_max_prints"], values["pass_duration_minutes"] * 60)
+        record = receipt_store.issue_pass(token, values["pass_max_prints"], None if values["pass_duration_minutes"] is None else values["pass_duration_minutes"] * 60)
         return self.reply(201, {**record, "token": token, "url": qr_url,
                                 "qr_png_base64": base64.b64encode(buf.getvalue()).decode("ascii")})
 
