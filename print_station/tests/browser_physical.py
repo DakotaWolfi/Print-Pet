@@ -34,7 +34,7 @@ def close(server):
 def fixtures(directory):
     with (directory/"Oversized.jpg").open("wb") as too_large:
         too_large.truncate(13*1024*1024)
-    photo = Image.new("RGB", (3920, 2940), "#ecdac1")
+    photo = Image.new("RGB", (6000, 4000), "#ecdac1")
     ink = ImageDraw.Draw(photo)
     ink.ellipse((420, 350, 2950, 2400), fill="#141a27")
     ink.rectangle((2500, 420, 2880, 1900), fill="white")
@@ -98,12 +98,10 @@ def mobile_artwork(playwright, executable, http, profile, directory):
     context,page=persistent_mobile(playwright,profile,executable)
     page.goto(http+"#studio")
     select_photo(page,"#studio-upload",directory/"Broken.jpg",error="Cannot decode this image")
-    with page.expect_file_chooser() as oversized:
-        page.locator("#studio-upload").click()
-    oversized.value.set_files(directory/"Oversized.jpg")
-    expect(page.locator("#flash")).to_contain_text("12 MiB upload limit")
+    select_photo(page,"#studio-upload",directory/"Oversized.jpg",error="Cannot decode this image")
     photo=select_photo(page,"#studio-camera",directory/"Camera.JPG")
     assert photo["height"]>photo["width"], "EXIF rotation did not reach the authoritative raster"
+    assert max(photo["source_width"],photo["source_height"])<=4096, "Editor received the oversized original"
     select_photo(page,"#studio-upload",directory/"Gallery.webp")
     select_photo(page,"#studio-upload",directory/"Transparent.png")
     if (directory/"Camera.HEIC").exists():
