@@ -107,11 +107,12 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 
 <div class="controls"><button type="submit">Save settings</button></div></form></div>
 <div><section class="card" id="pass-panel" hidden><h2>Temporary print passes</h2>
-<p>Each pass has its own expiry and print allowance. Visitor rate limits still apply.</p>
+<p>Each pass has its own print allowance and optional expiry. Visitor rate limits still apply.</p>
 <form id="issue-pass-form" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;margin:12px 0">
 <label style="flex:1;min-width:80px;margin:0">Prints<input id="issue-pass-count" type="number" min="1" max="50" step="1" value="3" required></label>
-<label style="flex:1;min-width:90px;margin:0">Valid (minutes)<input id="issue-pass-duration" type="number" min="1" max="1440" step="1" value="10" required></label>
+<label id="issue-pass-duration-label" style="flex:1;min-width:90px;margin:0">Valid (minutes)<input id="issue-pass-duration" type="number" min="1" max="1440" step="1" value="10" required></label>
 <button id="get-print-pass" type="submit">Issue pass</button></form>
+<label class="check"><input id="issue-pass-time-limit" type="checkbox" checked>Enable time limit</label>
 <button id="refresh-passes" class="secondary" type="button">Refresh passes</button>
 <p id="owner-pass" class="big" style="overflow-wrap:anywhere"></p><a id="owner-pass-link" hidden>Open shareable guest link</a>
 <img id="owner-pass-qr" alt="Temporary print pass QR code" hidden style="display:block;max-width:180px;background:white">
@@ -418,6 +419,7 @@ async function unlockSettings(silent=false){
    $('#printer-details').hidden=false;
    $('#issue-pass-count').value=settings.pass_max_prints??3;
    $('#issue-pass-duration').value=settings.pass_duration_minutes??10;
+   $('#issue-pass-time-limit').checked=true;updatePassTimeLimit();
    $('#pass-panel').hidden=false;
    drawFine();drawCustomFine();drawCustom();
    refreshDiagnostics();refreshPasses();
@@ -497,7 +499,7 @@ async function refreshPasses(){
    const row=document.createElement('div');row.className='pass-item';
    const info=document.createElement('p');
    info.textContent='#'+pass.id+' · '+statusName(pass.state)+' · '+pass.remaining+'/'+pass.maximum+
-    ' prints left · expires '+dateLabel(pass.expires);
+    ' prints left · '+(pass.expires===0?'No time limit':'expires '+dateLabel(pass.expires));
    row.append(info);
    if(pass.state==='active'){
     const button=document.createElement('button');button.textContent='Revoke pass';button.className='secondary';
@@ -508,20 +510,26 @@ async function refreshPasses(){
   }
  }catch(err){notice(err.message,true)}
 }
+function updatePassTimeLimit(){
+ const enabled=$('#issue-pass-time-limit').checked;
+ $('#issue-pass-duration-label').hidden=!enabled;
+ $('#issue-pass-duration').disabled=!enabled;
+}
+$('#issue-pass-time-limit').onchange=updatePassTimeLimit;
 $('#issue-pass-form').onsubmit=async e=>{
  e.preventDefault();
  const button=$('#get-print-pass');button.disabled=true;
  try{
   const data=await api('/api/bypass','POST',{
     pass_max_prints:$('#issue-pass-count').valueAsNumber,
-    pass_duration_minutes:$('#issue-pass-duration').valueAsNumber
+    pass_duration_minutes:$('#issue-pass-time-limit').checked?$('#issue-pass-duration').valueAsNumber:null
   });
   $('#owner-pass').textContent=data.token;
   $('#owner-pass-qr').src='data:image/png;base64,'+data.qr_png_base64;
   $('#owner-pass-qr').hidden=false;
   $('#owner-pass-link').href=data.url;
   $('#owner-pass-link').hidden=false;
-  notice(data.maximum+' prints available until '+dateLabel(data.expires));
+  notice(data.maximum+' prints available · '+(data.expires===0?'No time limit':'until '+dateLabel(data.expires)));
   refreshPasses();
  }catch(err){notice(err.message,true)}
  finally{button.disabled=false}
