@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import math
+import struct
 import tempfile
 from pathlib import Path
 import unittest
@@ -104,9 +105,80 @@ class StudioTests(unittest.TestCase):
                     self.assertEqual(preview.crop((0, y, 512, y + part.height)).tobytes(),
                                      graphics.thermal_preview(part, mode).tobytes())
 
+    def test_long_roll_wire_bands_preserve_length_and_blank_gaps(self):
+        first = obj("rectangle", "first", 90, 25, 50, 20, filled=True)
+        last = obj("rectangle", "last", 90, 11975, 50, 50, filled=True)
+        document = design(first, last)
+        _, bitmap = studio.compose(document, app.DEFAULT)
+        self.assertEqual(bitmap.size, (512, 12000))
+        self.assertEqual(bitmap.crop((0, 45, 512, 11950)).getextrema(), (255, 255))
+
+        for mode in ("legacy", "modern"):
+            with self.subTest(mode=mode):
+                wire = studio.encode(bitmap, mode)
+                offset = rows_total = 0
+                while offset < len(wire):
+                    self.assertEqual(wire[offset:offset+3], b"\x1ba\0")
+                    offset += 3
+                    if mode == "legacy":
+                        self.assertEqual(wire[offset:offset+4], b"\x1dv0\0")
+                        stride, rows = struct.unpack_from("<HH", wire, offset+4)
+                        self.assertEqual(stride, 64)
+                        offset += 8 + stride * rows
+                    else:
+                        opcode = wire[offset:offset+3]
+                        self.assertIn(opcode, (b"\x1d(L", b"\x1d8L"))
+                        field = "<I" if opcode == b"\x1d8L" else "<H"
+                        length, = struct.unpack_from(field, wire, offset+3)
+                        start = offset+3+struct.calcsize(field)
+                        width, rows = struct.unpack_from("<HH", wire, start+6)
+                        self.assertEqual(width, 512)
+                        self.assertEqual(length, 10 + 64 * rows)
+                        offset = start+length
+                        self.assertEqual(wire[offset:offset+len(graphics.PRINT_BUFFER)], graphics.PRINT_BUFFER)
+                        offset += len(graphics.PRINT_BUFFER)
+                    self.assertLessEqual(rows, 1024)
+                    rows_total += rows
+                    self.assertEqual(wire[offset:offset+3], b"\x1ba\0")
+                    offset += 3
+                self.assertEqual(rows_total, 12000)
+                self.assertAlmostEqual(rows_total*25.4/graphics.DPI, 1693.33, places=2)
+                preview = studio.compose(document, dict(app.DEFAULT, graphics_mode=mode), preview=True)
+                self.assertEqual(preview["height"], rows_total)
+
+    def test_fixed_paper_and_automatic_limits(self):
+        shape = obj("frame", "shape", 60, 5600, 80, 60)
+        fixed = {**design(shape, length=6000), "automaticLength": False}
+        normalized, output = studio.compose(fixed, app.DEFAULT)
+        self.assertIs(normalized["automaticLength"], False)
+        self.assertEqual(output.height, 6000)
+        with self.assertRaisesRegex(ValueError, "outside the printable area"):
+            studio.compose(dict(fixed, length=5500), app.DEFAULT)
+        with self.assertRaisesRegex(ValueError, "fixed sheet"):
+            studio.compose(dict(fixed, length=0), app.DEFAULT)
+        with self.assertRaisesRegex(ValueError, "length must be"):
+            studio.compose(design(shape, length=studio.MAX_HEIGHT+1), app.DEFAULT)
+        self.assertEqual(layout.MAX_HEIGHT, 4800)
+
+    def test_printer_allows_longer_transfer_and_confirmation(self):
+        from unittest.mock import MagicMock
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        printer = app.printer_status.Monitor()
+        printer.data.update(model="TM-T88VI", ip="10.88.77.30")
+        conf = dict(app.DEFAULT, dry_run=False, logo_enabled=False, studio_print_dots=studio.MAX_HEIGHT)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(app,"printer",printer), \
+             patch.object(app,"PRINTER_RECOVERY_PATH",Path(directory)/"recovery"), \
+             patch.object(app,"connect_printer",return_value=(connection,{"ip":"10.88.77.30"})), \
+             patch.object(app.printer_status,"confirm_process") as confirm:
+            self.assertTrue(app.send_printer(b"artwork",conf))
+        self.assertGreater(connection.settimeout.call_args.args[0], 60)
+        self.assertGreater(confirm.call_args.kwargs["timeout"], 70)
+
     def test_strict_types_and_bounds(self):
         shape = obj("frame", "shape", 70, 70, 80, 80)
-        for invalid in (dict(shape, rotation=90, x=20), dict(shape, y=5000),
+        for invalid in (dict(shape, rotation=90, x=20), dict(shape, y=studio.MAX_HEIGHT+1),
                         dict(shape, rotation=math.nan), dict(shape, type="script"),
                         dict(shape, w=514), dict(shape, type="image", image="https://example.invalid/a.png")):
             with self.subTest(case=invalid), self.assertRaises(ValueError):

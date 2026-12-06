@@ -574,14 +574,18 @@ def send_printer(data, conf):
         if confirm:
             tag = secrets.token_hex(2).encode("ascii")
             raw += b"\x1d(H\x06\x0000" + tag
+        # The printer can process bands while receiving the rest of a long job.
+        # Allow for mechanical processing and TCP backpressure on studio rolls.
+        studio_dots = conf.get("studio_print_dots", 0)
+        print_budget = 18 + studio_dots * 25.4 / graphics.DPI / 30
         with conn:
-            conn.settimeout(10)
+            conn.settimeout(print_budget - 8)
             # Persist before the first print byte. No fallback or retry after
             # a failed or interrupted send; require printer power-cycle.
             mark_printer_uncertain()
             conn.sendall(raw)
             if confirm:
-                printer_status.confirm_process(conn, tag)
+                printer_status.confirm_process(conn, tag, timeout=print_budget)
             clear_printer_uncertain()
             printer.print_submitted(confirm)
             return confirm
@@ -851,7 +855,9 @@ class Handler(BaseHTTPRequestHandler):
                              "printer_recovery_required": printer_recovery_required(),
                              "nfc_url": guest_access.guest_url(self.conf) if self.conf.get("nfc_url") else self.conf["public_base_url"],
                              "challenge_enabled": self.conf["challenge_enabled"],
-                             "image_settings": {k: self.conf[k] for k in IMAGE_SETTINGS}})
+                             "image_settings": {k: self.conf[k] for k in IMAGE_SETTINGS},
+                             "studio_settings": {"max_height_dots": studio_layout.MAX_HEIGHT,
+                                                 "dpi": graphics.DPI}})
         else: self.reply(404, {"error": "Not found"})
     def diagnostics(self, refresh=False):
         if refresh and (printing_now or not jobs.empty()):
@@ -1164,6 +1170,7 @@ class Handler(BaseHTTPRequestHandler):
                     if studio:
                         design, bitmap = studio_layout.compose(payload.get("design"), conf)
                         raw = studio_layout.encode(bitmap, conf["graphics_mode"])
+                        conf["studio_print_dots"] = bitmap.height
                         receipt = {"design_mode": "studio", "design": design}
                         conf["logo_enabled"] = False  # Artwork explicitly positions its own logo.
                     else:

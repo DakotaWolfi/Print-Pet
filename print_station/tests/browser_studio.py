@@ -276,6 +276,95 @@ def mobile(browser,url):
     context.close()
 
 
+def long_paper(browser, url):
+    context,page,blocked,errors=local_browser(browser,viewport={"width":1280,"height":960})
+    page.goto(url+"#studio")
+    expect(page.get_by_label("Automatic paper length")).to_be_checked()
+    page.locator("#studio-add-text").click()
+    viewport=page.locator("#studio-scroll")
+    viewport.scroll_into_view_if_needed()
+    x,y=mouse_position(page)
+    top,bottom=page.evaluate("""() => {
+        const rect=$('#studio-scroll').getBoundingClientRect();
+        return [Math.max(rect.top,0)+8, Math.min(rect.bottom,innerHeight)-8];
+    }""")
+    original=page.evaluate("() => [activeObject().w,activeObject().h,studioStage.scaleY()]")
+    page.mouse.move(x,y)
+    page.mouse.down()
+    page.mouse.move(x,bottom,steps=8)
+    page.wait_for_function("() => studioDrag?.node.y()>5000",timeout=15000)
+    downward=viewport.evaluate("(el) => el.scrollTop")
+    assert downward>3500
+    # The same gesture must scroll upward and then return to the long end.
+    page.mouse.move(x,top,steps=8)
+    page.wait_for_function("(previous) => $('#studio-scroll').scrollTop<previous-350",arg=downward)
+    page.mouse.move(x,bottom,steps=8)
+    page.wait_for_function("() => studioDrag?.node.y()>5200",timeout=15000)
+    page.mouse.up()
+    assert page.evaluate("activeObject().y")>5200
+    assert page.evaluate("() => [activeObject().w,activeObject().h,studioStage.scaleY()]")==original
+    assert page.evaluate("() => studioStage.height()<=$('#studio-scroll').clientHeight")
+    assert page.evaluate("artwork.length")==0
+    dropped=page.evaluate("JSON.stringify(activeObject())")
+    content=page.evaluate("studioLength()")
+    expect(page.locator("#studio-size")).to_contain_text("Max 1693.33 mm")
+
+    field=page.get_by_label("Paper length (mm)")
+    field.fill("1580")
+    field.press("Tab")
+    assert page.evaluate("studioLength()")==11197
+    page.get_by_role("button",name="Extend paper").click()
+    expect(field).to_have_value("1680.07")
+    expect(page.locator("#studio-length-warning")).to_contain_text("Approaching")
+    page.get_by_role("button",name="Extend paper").click()
+    expect(field).to_have_value("1693.33")
+    expect(page.get_by_role("button",name="Extend paper")).to_be_disabled()
+    expect(page.locator("#studio-length-warning")).to_contain_text("Maximum print length reached")
+    assert page.evaluate("JSON.stringify(activeObject())")==dropped
+
+    page.get_by_label("Paper zoom").select_option("1.6")
+    assert page.evaluate("studioLength()")==12000
+    assert page.evaluate("JSON.stringify(activeObject())")==dropped
+    page.get_by_role("button",name="Thermal preview").click()
+    page.wait_for_function("() => previewAt===studioEpoch && $('#studio-thermal').naturalHeight===12000")
+    page.get_by_role("button",name="Fit to content").click()
+    assert page.evaluate("studioLength()")==content
+    assert page.evaluate("JSON.stringify(activeObject())")==dropped
+    page.get_by_role("button",name="Edit artwork").click()
+    page.get_by_label("Automatic paper length").uncheck()
+    assert page.evaluate("artwork.length")==content
+    page.get_by_label("Paper zoom").select_option("1")
+    viewport.scroll_into_view_if_needed()
+    page.locator("#studio-layers button").click()
+    x,y=mouse_position(page)
+    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+80,steps=8);page.mouse.up()
+    assert page.evaluate("studioLength()")==content
+    assert page.evaluate("() => boxFor(activeObject()).bottom<=artwork.length+.501")
+    assert not blocked,blocked
+    assert not errors,errors
+    context.close()
+
+
+def long_paper_touch(browser, url):
+    context,page,blocked,errors=local_browser(browser,viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+    page.goto(url+"#studio")
+    page.locator("#studio-add-text").tap()
+    page.locator("#studio-scroll").scroll_into_view_if_needed()
+    x,y=mouse_position(page)
+    bottom=page.evaluate("() => Math.min(innerHeight,$('#studio-scroll').getBoundingClientRect().bottom)-8")
+    client=context.new_cdp_session(page)
+    client.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":x,"y":y}]})
+    for fraction in (.25,.5,.75,1):
+        client.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":x,"y":y+(bottom-y)*fraction}]})
+    page.wait_for_function("() => studioDrag?.node.y()>1700",timeout=12000)
+    client.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+    assert page.evaluate("activeObject().y")>1700
+    assert page.evaluate("artwork.length")==0
+    assert not blocked,blocked
+    assert not errors,errors
+    context.close()
+
+
 def history(browser,url):
     context,page,blocked,errors=local_browser(browser,ignore_https_errors=True,
                                               extra_http_headers={"X-Forwarded-Proto":"https"})
@@ -309,10 +398,12 @@ def main():
                 desktop(browser,conf["nfc_url"])
                 mobile(browser,conf["nfc_url"])
                 history(browser,f"https://127.0.0.1:{admin.server_port}/")
+                long_paper(browser,conf["nfc_url"])
+                long_paper_touch(browser,conf["nfc_url"])
             finally:
                 browser.close()
                 for server in (guest,admin):server.shutdown();server.server_close()
-    print("Meme Studio desktop, touchscreen, offline and history checks passed")
+    print("Meme Studio desktop, touchscreen, long-paper, offline and history checks passed")
 
 
 if __name__=="__main__":

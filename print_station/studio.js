@@ -3,7 +3,9 @@
 const studioTypes={text:'Text',stamp:'Warning stamp',image:'Photo',qr:'QR Code',code128:'Code 128',ean13:'EAN-13',
  datamatrix:'DataMatrix',aztec:'Aztec',frame:'Frame',rectangle:'Rectangle',ellipse:'Ellipse',
  line:'Horizontal line',vertical:'Vertical line',separator:'Separator'};
-const studioMaxHeight=4800;
+const studioLimits={max_height_dots:12000,dpi:180};
+const studioStartingPaper=240;
+const studioExtensionMm=100;
 const studioMaxObjects=82;
 const studioFonts={sans:'Sans serif',mono:'Monospace',serif:'Serif'};
 const studioOptions={prevent:false,snap:false,guides:false,zoom:1};
@@ -12,21 +14,27 @@ let studioUndo=[],studioRedo=[],studioNodes=new Map(),studioTiles=new Map(),stud
 let studioWarnings={},studioCapacities={},studioRenderTimer,studioEpoch=0,studioRequest=false,studioClean=false;
 let previewAt=-1;
 let insertingPhoto=false;
+let studioPress,studioDrag,studioEdgeFrame=0;
 
 function studioId(){
  const bits=new Uint32Array(2);crypto.getRandomValues(bits);
  return 'o-'+bits[0].toString(36)+'-'+bits[1].toString(36);
 }
-function studioBlank(){return {version:1,width:printableWidth(),title:'Meme Studio',length:0,objects:[]}}
+function studioBlank(){return {version:1,width:printableWidth(),title:'Meme Studio',length:0,automaticLength:true,objects:[]}}
 function activeObject(){return artwork.objects.find(item=>item.id===selected)}
 function boxFor(item){
  const a=item.rotation*Math.PI/180, w=(Math.abs(Math.cos(a))*item.w+Math.abs(Math.sin(a))*item.h)/2;
  const h=(Math.abs(Math.sin(a))*item.w+Math.abs(Math.cos(a))*item.h)/2;
  return {w,h,left:item.x-w,right:item.x+w,top:item.y-h,bottom:item.y+h};
 }
-function studioLength(){
- return Math.max(artwork.length,0,...artwork.objects.map(item=>Math.ceil(boxFor(item).bottom-.501)));
+function studioContentLength(){
+ return Math.max(0,...artwork.objects.map(item=>Math.ceil(boxFor(item).bottom-.501)));
 }
+function studioLength(){
+ return Math.max(artwork.length,studioContentLength());
+}
+function paperMm(dots){return Number((dots*25.4/studioLimits.dpi).toFixed(2))}
+function paperDots(mm){return Math.round(mm*studioLimits.dpi/25.4)}
 function collisions(item){
  const b=boxFor(item);
  return artwork.objects.filter(other=>other.id!==item.id).reduce((area,other)=>{
@@ -37,9 +45,10 @@ function collisions(item){
 }
 function place(item,old=null,snap=false){
  const b=boxFor(item), width=artwork.width;
- if(b.w*2>width+.01||b.h*2>studioMaxHeight)return null;
+ const paperEnd=artwork.automaticLength?studioLimits.max_height_dots:artwork.length;
+ if(b.w*2>width+.01||b.h*2>paperEnd+.01)return null;
  const x=snap?Math.round(item.x/8)*8:item.x, y=snap?Math.round(item.y/8)*8:item.y;
- const candidate={...item,x:limit(x,b.w,width-b.w),y:limit(y,b.h,studioMaxHeight-b.h)};
+ const candidate={...item,x:limit(x,b.w,width-b.w),y:limit(y,b.h,paperEnd-b.h)};
  const moved=!old||['x','y','w','h','rotation'].some(key=>Math.abs(candidate[key]-old[key])>.001);
  if(moved&&studioOptions.prevent&&collisions(candidate)>=Math.max(.001,old?collisions(old):0))return null;
  return candidate;
@@ -262,7 +271,8 @@ function studioLayers(){
 }
 function scrollToObject(item){
  const viewport=$('#studio-scroll');
- const y=item.y*studioStage.scaleY();
+ const sheet=$('#studio-sheet');
+ const y=sheet.offsetTop+item.y*studioStage.scaleY();
  if(y<viewport.scrollTop||y>viewport.scrollTop+viewport.clientHeight-70)viewport.scrollTop=Math.max(0,y-100);
 }
 function studioReorder(direction){
@@ -311,20 +321,86 @@ function studioNode(item){
     fill:item.filled?'black':(item.opaque?'white':undefined),listening:false}));
  }
  group.on('mousedown touchstart',e=>{
+  if(e.evt.touches?.length>1)return;
   e.cancelBubble=true;
+  const press=studioPointer(e.evt);
+  studioPress={node:group,grab:studioGrab(group,press)};
   if(selected!==item.id)selectStudio(item.id);
  });
- group.on('dragmove',()=>{
-  const before=artwork.objects.find(obj=>obj.id===item.id);
-  const candidate=place({...before,x:group.x(),y:group.y()},before,studioOptions.snap);
-  if(candidate){group.position({x:candidate.x,y:candidate.y});group.lastPosition=candidate}
-  else group.position(group.lastPosition||{x:before.x,y:before.y});
-  drawStudioGuides(group);
-  sizeStudio(Math.ceil(boxFor({...before,y:group.y()}).bottom)+100);
+ group.on('dragstart',e=>{
+  const pointer=studioPointer(e.evt);
+  const grab=studioPress?.node===group?studioPress.grab:studioGrab(group,pointer);
+  studioDrag={node:group,item,pointer,grab,lastPosition:{x:item.x,y:item.y},previousFrame:null};
  });
- group.on('dragend',()=>finishStudioTransform(group,item.id));
+ group.on('dragmove',e=>{
+  if(studioDrag?.node!==group)return;
+  studioDrag.pointer=studioPointer(e.evt);
+  updateStudioDrag();
+  queueStudioEdgeFrame();
+ });
+ group.on('dragend',()=>{
+  stopStudioDrag();
+  finishStudioTransform(group,item.id);
+ });
  group.on('transformend',()=>finishStudioTransform(group,item.id));
  return group;
+}
+function studioPointer(event){
+ const point=event.touches?.[0]??event.changedTouches?.[0]??event;
+ return {x:point.clientX,y:point.clientY};
+}
+function studioGrab(node,pointer){
+ const rect=$('#studio-sheet').getBoundingClientRect(),scale=studioStage.scaleY();
+ return {x:(pointer.x-rect.left)/scale-node.x(),y:(pointer.y-rect.top)/scale-node.y()};
+}
+function stopStudioDrag(){
+ if(studioEdgeFrame)cancelAnimationFrame(studioEdgeFrame);
+ studioEdgeFrame=0;
+ studioDrag=null;
+ studioPress=null;
+}
+function updateStudioDrag(){
+ const {node,item,pointer,grab}=studioDrag;
+ const rect=$('#studio-sheet').getBoundingClientRect(),scale=studioStage.scaleY();
+ const candidate=place({...item,x:(pointer.x-rect.left)/scale-grab.x,
+  y:(pointer.y-rect.top)/scale-grab.y},item,studioOptions.snap);
+ if(candidate)studioDrag.lastPosition={x:candidate.x,y:candidate.y};
+ node.position(studioDrag.lastPosition);
+ drawStudioGuides(node);
+ sizeStudio();
+}
+function edgeSpeed(value,start,end){
+ if(end<=start)return 0;
+ const zone=Math.min(54,(end-start)/3);
+ const fraction=limit((value-(end-zone))/zone,0,1)-limit((start+zone-value)/zone,0,1);
+ return Math.sign(fraction)*fraction*fraction*1100;
+}
+function queueStudioEdgeFrame(){
+ if(!studioEdgeFrame)studioEdgeFrame=requestAnimationFrame(scrollStudioDrag);
+}
+function scrollStudioDrag(now){
+ studioEdgeFrame=0;
+ if(!studioDrag?.node.isDragging())return;
+ const viewport=$('#studio-scroll'),rect=viewport.getBoundingClientRect();
+ const {pointer}=studioDrag;
+ const right=Math.min(window.innerWidth,rect.left+viewport.clientWidth);
+ const bottom=Math.min(window.innerHeight,rect.top+viewport.clientHeight);
+ const vx=edgeSpeed(pointer.x,Math.max(0,rect.left),right);
+ const vy=edgeSpeed(pointer.y,Math.max(0,rect.top),bottom);
+ if(!vx&&!vy){studioDrag.previousFrame=null;return}
+ const seconds=studioDrag.previousFrame===null?1/60:Math.min(.04,(now-studioDrag.previousFrame)/1000);
+ studioDrag.previousFrame=now;
+ const oldTop=viewport.scrollTop,oldLeft=viewport.scrollLeft;
+ // Keep the runway ahead of a stationary pointer as the roll grows. It is
+ // editing space only. The actual print extends only to the dropped artwork.
+ if(vy>0&&artwork.automaticLength)
+  sizeStudio((oldTop+viewport.clientHeight+vy*seconds+90)/studioStage.scaleY());
+ viewport.scrollBy(vx*seconds,vy*seconds);
+ if(viewport.scrollTop!==oldTop||viewport.scrollLeft!==oldLeft){
+  scrollStudioCanvas();
+  updateStudioDrag();
+ }
+ queueStudioEdgeFrame();
 }
 function finishStudioTransform(node,id){
  const old=artwork.objects.find(item=>item.id===id);
@@ -352,25 +428,57 @@ function attachStudioHandles(){
 function drawStudioGuides(node){
  studioGuide.destroyChildren();
  if(studioOptions.guides&&node){
-  for(const line of [[node.x(),0,node.x(),studioStage.height()/studioStage.scaleY()],[0,node.y(),artwork.width,node.y()]]){
+  for(const line of [[node.x(),0,node.x(),studioLimits.max_height_dots],[0,node.y(),artwork.width,node.y()]]){
    studioGuide.add(new Konva.Line({points:line,dash:[5,5],stroke:'#c77119',strokeWidth:1}));
   }
  }
+}
+function scrollStudioCanvas(){
+ if(!studioStage||studioClean)return;
+ const viewport=$('#studio-scroll'),sheet=$('#studio-sheet');
+ const offset=limit(viewport.getBoundingClientRect().top+viewport.clientTop-sheet.getBoundingClientRect().top,
+  0,Math.max(0,sheet.clientHeight-studioStage.height()));
+ if(studioStage.y()!==-offset){
+  $('#studio-stage').style.top=offset+'px';
+  studioStage.y(-offset);
+ }
+}
+function paperStatus(length){
+ const max=studioLimits.max_height_dots;
+ $('#studio-size').textContent=artwork.width+' dots wide · '+paperMm(length)+' mm · Max '+paperMm(max)+' mm';
+ const warning=$('#studio-length-warning');
+ const text=length>=max?'Maximum print length reached.':length>=max*.9?'Approaching the maximum print length.':'';
+ if(warning.textContent!==text){warning.textContent=text;warning.hidden=!text}
+ $('#studio-extend').disabled=length>=max;
 }
 function sizeStudio(requestedHeight=0){
  if(!studioStage)return;
  const viewport=$('#studio-scroll');
  if(!viewport.clientWidth)return;
- const base=Math.min(1.35,(viewport.clientWidth-44)/artwork.width);
+ const base=Math.min(1.35,(viewport.offsetWidth-44)/artwork.width);
  const scale=Math.max(.25,base*studioOptions.zoom);
- const realLength=studioLength();
- const h=Math.max(requestedHeight,240,realLength+94);
+ const bottom=studioDrag?Math.ceil(boxFor({...studioDrag.item,...studioDrag.lastPosition}).bottom-.501):0;
+ const printLength=Math.max(studioLength(),bottom);
+ const paper=artwork.automaticLength
+  ?Math.min(studioLimits.max_height_dots,Math.max(studioStartingPaper,printLength+94,requestedHeight,studioDrag?.runway||0))
+  :artwork.length;
+ if(studioDrag)studioDrag.runway=paper;
  const viewportWidth=Math.round(artwork.width*scale);
- studioStage.size({width:viewportWidth,height:Math.ceil(Math.min(studioMaxHeight,h)*scale)});
- studioStage.scale({x:scale,y:scale});
- const clean=$('#studio-thermal');
- clean.style.width=viewportWidth+'px';
- $('#studio-size').textContent=artwork.width+' dots wide · '+Math.round(realLength*25.4/180)+' mm artwork';
+ const sheetHeight=Math.ceil(paper*scale);
+ const sheet=$('#studio-sheet');
+ sheet.style.width=viewportWidth+'px';
+ sheet.style.height=sheetHeight+'px';
+ const drawingHeight=Math.min(viewport.clientHeight,sheetHeight);
+ if(studioStage.width()!==viewportWidth||studioStage.height()!==drawingHeight){
+  studioStage.size({width:viewportWidth,height:drawingHeight});
+ }
+ if(studioStage.scaleY()!==scale)studioStage.scale({x:scale,y:scale});
+ scrollStudioCanvas();
+ $('#studio-thermal').style.width=viewportWidth+'px';
+ const end=$('#studio-paper-end');
+ end.hidden=printLength===0||paper<=printLength;
+ end.style.top=Math.ceil(printLength*scale)+'px';
+ paperStatus(printLength);
 }
 function renderStudio(panel=true){
  if(!studioStage)return;
@@ -388,7 +496,10 @@ function renderStudio(panel=true){
  $('#studio-empty').hidden=Boolean(artwork.objects.length)||studioClean;
  $('#studio-undo').disabled=!studioUndo.length;$('#studio-redo').disabled=!studioRedo.length;
  $('#studio-print').disabled=!artwork.objects.length;
- $('#studio-length').value=artwork.length?Math.round(artwork.length*25.4/180):'';
+ const length=$('#studio-length');
+ length.max=paperMm(studioLimits.max_height_dots);
+ length.value=studioLength()?paperMm(studioLength()):'';
+ $('#studio-auto-length').checked=artwork.automaticLength;
  $('#studio-title').value=artwork.title;
 }
 function showStudio(){
@@ -451,9 +562,12 @@ function toggleStudioPreview(){
  studioClean=!studioClean;
  $('#studio-clean').setAttribute('aria-pressed',studioClean);
  $('#studio-clean').textContent=studioClean?'Edit artwork':'Thermal preview';
- $('#studio-stage').hidden=studioClean;
+ const viewport=$('#studio-scroll'),previousTop=viewport.scrollTop;
+ $('#studio-sheet').hidden=studioClean;
  $('#studio-thermal').hidden=!studioClean;
  $('#studio-empty').hidden=Boolean(artwork.objects.length)||studioClean;
+ viewport.scrollTop=previousTop;
+ sizeStudio();
  if(studioClean&&previewAt!==studioEpoch&&!studioRequest){
   clearTimeout(studioRenderTimer);previewStudio(studioEpoch);
  }
@@ -486,17 +600,19 @@ function editStudioPhoto(file,id){
 function checkedDesign(doc){
  if(!doc||doc.version!==1||!Array.isArray(doc.objects)||doc.objects.length>studioMaxObjects||
   typeof doc.width!=='number'||!Number.isInteger(doc.width)||doc.width<128||doc.width>512||
-  typeof doc.title!=='string'||doc.title.length>64||!Number.isFinite(doc.length)||doc.length<0||doc.length>studioMaxHeight)
+  typeof doc.title!=='string'||doc.title.length>64||!Number.isFinite(doc.length)||doc.length<0||doc.length>studioLimits.max_height_dots||
+  (doc.automaticLength!==undefined&&typeof doc.automaticLength!=='boolean'))
   throw Error('This is not a supported Meme Studio design.');
  const factor=Math.min(1,printableWidth()/doc.width);
  const ids=new Set();
- const result={version:1,width:printableWidth(),title:doc.title,length:Math.round(doc.length*factor),objects:[]};
+ const result={version:1,width:printableWidth(),title:doc.title,length:Math.round(doc.length*factor),
+  automaticLength:doc.automaticLength!==false,objects:[]};
  for(const source of doc.objects){
   if(!source||!Object.hasOwn(studioTypes,source.type)||!(/^[A-Za-z0-9_-]{1,40}$/).test(source.id)||ids.has(source.id))
    throw Error('Invalid object in the template.');
   ids.add(source.id);
   const item={id:source.id,type:source.type};
-  for(const [key,min,max] of [['x',0,doc.width],['y',0,studioMaxHeight],['w',1,doc.width],['h',1,1600],['rotation',0,359]]){
+  for(const [key,min,max] of [['x',0,doc.width],['y',0,studioLimits.max_height_dots],['w',1,doc.width],['h',1,1600],['rotation',0,359]]){
    if(typeof source[key]!=='number'||!Number.isFinite(source[key])||source[key]<min||source[key]>max)
     throw Error('A layer has invalid position or size.');
    item[key]=key==='rotation'?Math.round(source[key]):key==='x'||key==='y'?source[key]*factor:Math.max(1,Math.round(source[key]*factor));
@@ -513,9 +629,10 @@ function checkedDesign(doc){
    item[key]=value;
   }
   const box=boxFor(item);
-  if(box.w*2>result.width+.51||box.h*2>studioMaxHeight)throw Error('A layer is too big for the current paper.');
+  const paperEnd=result.automaticLength?studioLimits.max_height_dots:result.length;
+  if(box.w*2>result.width+.51||box.h*2>paperEnd+.51)throw Error('A layer is too big for the current paper.');
   item.x=limit(item.x,box.w,result.width-box.w);
-  item.y=limit(item.y,box.h,studioMaxHeight-box.h);
+  item.y=limit(item.y,box.h,paperEnd-box.h);
   result.objects.push(item);
  }
  return result;
@@ -568,7 +685,9 @@ function initStudio(){
  studioStage.add(studioLayer,studioGuide);studioLayer.add(studioTransformer);
  studioStage.on('mousedown touchstart',e=>{if(e.target===studioStage)selectStudio(null)});
  previewPositionTouch();
- new ResizeObserver(()=>sizeStudio()).observe($('#studio-scroll'));
+ const viewport=$('#studio-scroll');
+ new ResizeObserver(()=>sizeStudio()).observe(viewport);
+ viewport.addEventListener('scroll',scrollStudioCanvas,{passive:true});
  $('#studio-add-text').onclick=()=>studioNew('text');
  $('#studio-add-stamp').onclick=()=>studioNew('stamp');
  for(const id of ['#studio-add-code','#studio-add-shape'])$(id).onchange=e=>{
@@ -588,10 +707,27 @@ function initStudio(){
  $('#studio-undo').onclick=()=>useStudioHistory(studioUndo,studioRedo);
  $('#studio-redo').onclick=()=>useStudioHistory(studioRedo,studioUndo);
  $('#studio-length').onchange=e=>{
-  if(!e.target.checkValidity()){e.target.reportValidity();return}
-  commitStudio({...artwork,length:Math.min(studioMaxHeight,Math.round(Number(e.target.value)*180/25.4))});
+  const input=e.target;
+  if(!input.checkValidity()){input.reportValidity();return}
+  const requested=Math.min(studioLimits.max_height_dots,paperDots(Number(input.value)));
+  const content=studioContentLength();
+  if(requested<content&&requested!==0)notice('Artwork fills '+paperMm(content)+' mm. Move layers up to shorten it.');
+  const length=artwork.automaticLength&&requested===0?0:Math.max(content,requested||content||studioStartingPaper);
+  if(length!==artwork.length)commitStudio({...artwork,length});else input.value=paperMm(studioLength());
  };
- $('#studio-fit').onclick=()=>commitStudio({...artwork,length:0});
+ $('#studio-auto-length').onchange=e=>{
+  const automaticLength=e.target.checked;
+  const length=automaticLength?artwork.length:studioLength()||studioStartingPaper;
+  commitStudio({...artwork,automaticLength,length});
+ };
+ $('#studio-extend').onclick=()=>{
+  const length=Math.min(studioLimits.max_height_dots,studioLength()+paperDots(studioExtensionMm));
+  if(length!==artwork.length)commitStudio({...artwork,length});
+ };
+ $('#studio-fit').onclick=()=>{
+  const length=artwork.automaticLength?0:studioContentLength()||studioStartingPaper;
+  if(length!==artwork.length)commitStudio({...artwork,length});
+ };
  $('#studio-title').onchange=e=>commitStudio({...artwork,title:e.target.value.trim()||'Meme Studio'});
  $('#studio-save').onclick=()=>{
   const name=$('#studio-title').value.trim();

@@ -14,6 +14,7 @@ import receipt_layout as receipt
 VERSION = 1
 MAX_OBJECTS = 82  # conversion of 25 blocks can add headings and multiple cells
 MAX_PIXELS = 3_000_000
+MAX_HEIGHT = 12_000  # document limit, in printer dots
 LINEAR = {"code128", "ean13"}
 TEXT = {"text", "stamp"}
 SHAPES = receipt.SHAPES | {"rectangle", "ellipse"}
@@ -26,7 +27,7 @@ def png(image):
     return base64.b64encode(out.getvalue()).decode("ascii")
 
 
-def fit_position(item, width, max_height=receipt.MAX_HEIGHT):
+def fit_position(item, width, max_height=MAX_HEIGHT):
     """Paint objects about their centre; calculate bounds in printer dots."""
     angle = math.radians(item["rotation"])
     w, h = item["w"], item["h"]
@@ -56,7 +57,7 @@ def validate_item(entry, width):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", ident):
         raise ValueError("Invalid object ID")
     item = {"id": ident, "type": typ}
-    for key, low, high in (("x", 0, width), ("y", 0, receipt.MAX_HEIGHT),
+    for key, low, high in (("x", 0, width), ("y", 0, MAX_HEIGHT),
                            ("w", 1, width), ("h", 1, 1600), ("rotation", -360, 360)):
         value = entry.get(key, 0)
         if type(value) not in (int, float) or not low <= value <= high:
@@ -100,8 +101,12 @@ def validate(document, conf):
         raise ValueError(f"Add 1–{MAX_OBJECTS} objects to the paper")
     if type(document.get("width")) is not int or document["width"] != width:
         raise ValueError(f"This design needs fitting to the current {width}-dot paper width")
+    automatic = document.get("automaticLength", True)
+    if type(automatic) is not bool:
+        raise ValueError("Invalid automatic paper length setting")
     result = {"version": VERSION, "width": width, "title": string(document, "title", 64, "Meme Studio"),
-              "length": receipt.integer(document, "length", 0, 0, receipt.MAX_HEIGHT),
+              "length": receipt.integer(document, "length", 0, 0, MAX_HEIGHT),
+              "automaticLength": automatic,
               "objects": [validate_item(item, width) for item in objects]}
     items = result["objects"]
     if len({item["id"] for item in items}) != len(items):
@@ -246,9 +251,15 @@ def compose(document, conf, *, preview=False):
     design = validate(document, conf)
     objects = design["objects"]
     width = design["width"]
-    boxes = [fit_position(item, width) for item in objects]
-    length = max(design["length"], max(box[3] for box in boxes), 1)
-    sheet = Image.new("RGBA", (width, length), "white")
+    minimum = design["length"]
+    if not design["automaticLength"] and not minimum:
+        raise ValueError("Set a paper length for a fixed sheet")
+    limit = MAX_HEIGHT if design["automaticLength"] else minimum
+    boxes = [fit_position(item, width, limit) for item in objects]
+    length = max(minimum, max(box[3] for box in boxes), 1)
+    # Studio layers are monochrome with transparency. Blend directly onto
+    # luminance so a long roll needs one byte per dot instead of four.
+    sheet = Image.new("L", (width, length), 255)
     warnings, tiles, capacities = {}, {}, {}
     for item, box in zip(objects, boxes):
         ident = item["id"]
@@ -267,8 +278,10 @@ def compose(document, conf, *, preview=False):
             warnings[ident] = warning
         angle = item["rotation"]
         rotated = layer.rotate(-angle, expand=True, resample=Image.Resampling.NEAREST) if angle else layer
-        sheet.alpha_composite(rotated, (round(item["x"] - rotated.width / 2), round(item["y"] - rotated.height / 2)))
-    bitmap = sheet.convert("L").point(lambda value: 255 if value >= 128 else 0, "1")
+        sheet.paste(rotated.convert("L"),
+                    (round(item["x"] - rotated.width / 2), round(item["y"] - rotated.height / 2)),
+                    rotated.getchannel("A"))
+    bitmap = sheet.point(lambda value: 255 if value >= 128 else 0, "1")
     if bitmap.histogram()[0] > receipt.MAX_BLACK_DOTS:
         raise ValueError("This design has too much solid black for a single receipt")
     if not preview:

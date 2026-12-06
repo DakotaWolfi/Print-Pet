@@ -100,11 +100,22 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
     <div class="controls"><button type="button" id="studio-undo" class="secondary">Undo</button><button type="button" id="studio-redo" class="secondary">Redo</button><button type="button" id="studio-clean" class="secondary" aria-pressed="false">Thermal preview</button></div>
     <label>Paper zoom<select id="studio-zoom"><option value="0.6">60%</option><option value="0.8">80%</option><option value="1" selected>Fit width</option><option value="1.25">125%</option><option value="1.6">160%</option></select></label>
    </div>
+   <div class="studio-length-controls">
+    <label>Paper length (mm)<input id="studio-length" type="number" min="0" step="any" inputmode="decimal"></label>
+    <label class="check"><input id="studio-auto-length" type="checkbox" checked>Automatic paper length</label>
+    <button type="button" class="secondary" id="studio-extend">Extend paper</button>
+    <button type="button" class="secondary" id="studio-fit">Fit to content</button>
+   </div>
    <div class="studio-scroll" id="studio-scroll" tabindex="0" aria-label="Printable paper. Use arrow keys to move the selected object.">
-    <div id="studio-stage"></div><img id="studio-thermal" alt="Authoritative black-and-white thermal print preview" hidden>
-    <p id="studio-empty">Add something to the paper.</p>
+    <div id="studio-sheet">
+     <div id="studio-stage"></div>
+     <p id="studio-empty">Add something to the paper.</p>
+     <div id="studio-paper-end" aria-hidden="true" hidden><span>Print ends here</span></div>
+    </div>
+    <img id="studio-thermal" alt="Authoritative black-and-white thermal print preview" hidden>
    </div>
    <div class="studio-status"><output id="studio-size"></output><output id="studio-render" role="status"></output></div>
+   <p id="studio-length-warning" class="small studio-length-warning" role="status" hidden></p>
   </div>
   <aside>
    <section class="card studio-layers"><h3>Layers</h3><ol id="studio-layers"></ol>
@@ -129,8 +140,6 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
     <label class="check"><input id="studio-prevent" type="checkbox">Prevent overlap</label>
     <label class="check"><input id="studio-snap" type="checkbox">Snap to 8-dot grid</label>
     <label class="check"><input id="studio-guides" type="checkbox">Show alignment guides</label>
-    <label>Minimum paper length in mm<input id="studio-length" type="number" min="0" max="677" step="1"></label>
-    <button type="button" class="secondary" id="studio-fit">Fit to content</button>
    </details>
    <details class="card" id="studio-templates"><summary>Templates</summary>
     <label>Artwork name<input id="studio-title" maxlength="64" value="Meme Studio"></label>
@@ -430,6 +439,7 @@ async function refresh(){
  try{
   const data=await api('/api/status');
   if(data.image_settings)Object.assign(settings,data.image_settings);
+  if(data.studio_settings)Object.assign(studioLimits,data.studio_settings);
   $('#printer-recovery-warning').hidden=!data.printer_recovery_required;
   $('#printer-recovered').hidden=!data.printer_recovery_required;
   $('#challenge-panel').hidden=!data.challenge_enabled&&!$('#print-pass').value;
