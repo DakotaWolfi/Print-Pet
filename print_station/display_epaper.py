@@ -56,6 +56,7 @@ def render(state,rotation=180):
     printing=bool(state.get("printing"))
     online=bool(state.get("printer_ok"))
     activity=state.get("activity","idle")
+    personality=state.get("personality",True)
     persistent = state.get("printer_state", "")
     conditions = {
         "paper_empty": ("overwhelmed", "HUNGRY", "PAPER EMPTY", "PAPER"),
@@ -82,14 +83,21 @@ def render(state,rotation=180):
         "web":("social","SOCIAL","WEB VISITOR"),
         "web_print":("startled","EXCITED","WEB RECEIPT"),
         "idle":("happy","HAPPY","HELLO!"),
+        "receiving":("curious","CURIOUS","RECEIVING ART"),
+        "processing":("listening","CURIOUS","CHECKING ART"),
     }
     face,mood,event=modes.get(activity,modes["idle"])
+    if not personality:
+        mood,event="", "READY"
+        draft=None
     if draft and activity not in ("error","printing","printed","nfc_print","web_print"):
         face,mood,event="curious","CURIOUS",str(draft.get("comment","THOUGHTS..."))[:15]
     if condition:
         face,mood,event,_=condition
     elif not online:face,mood,event="annoyed","SAD","PRINTER OFF"
-    elif printing:face,mood,event="startled","EXCITED","PRINTING!"
+    elif printing:face,mood,event="startled","EXCITED" if personality else "","PRINTING!"
+    if not personality:
+        mood=""
     d.rectangle((0,0,249,19),fill=0)
     d.text((4,3),"FMI PRINT PET",font=font(11,True),fill=1)
     short_status=condition[3] if condition else ("PRINT" if printing else ("OFF" if not online else "READY"))
@@ -100,7 +108,9 @@ def render(state,rotation=180):
     sprites=ROOT/"assets"/"wolves"
     sprite=sprites/("wolf_"+face+".png")
     if not sprite.exists():sprite=sprites/"wolf_idle.png"
-    if sprite.exists():
+    if not personality:
+        d.text((12,48),"PRINT",font=font(12,True),fill=0)
+    elif sprite.exists():
         from PIL import ImageOps
         with Image.open(sprite) as original:
             art=original.convert("RGBA")
@@ -133,7 +143,7 @@ def render(state,rotation=180):
         elif activity in ("web","web_print"):
             lines=("GUEST PAGE","WEB ACTIVITY")
         else:
-            lines=("HI THERE!","SCAN QR ->")
+            lines=("HI THERE!" if personality else "GUEST PAGE","SCAN QR ->")
         d.text((75,59),lines[0],font=font(9,True),fill=0)
         d.text((75,78),lines[1],font=font(9),fill=0)
     if state.get("dry_run"):
@@ -181,6 +191,7 @@ def snapshot(conf):
     return {"guest_url":guest_print_url(conf),"challenge_code":code,
             "nfc_paired":nfc_paired,"pair_armed":pair_armed,
             "activity":activity, "printer_state":printer_state,
+            "personality":status.get("pet_personality",conf.get("pet_personality",True)),
             "draft":current_draft() if conf.get("pet_draft_reactions",True) else None,
             "printing":bool(status.get("printing",False)),
             "printer_ok":online,"queue":status.get("queue","?"),

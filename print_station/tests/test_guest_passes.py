@@ -242,6 +242,29 @@ class PassHTTPTests(unittest.TestCase):
         self.assertFalse(config["logo_enabled"])
         self.assertEqual(self.conf, before)
 
+    def test_multi_copy_request_reserves_queue_and_pass_as_a_batch(self):
+        token = self.issue()["token"]
+        data = {**self.fine,"print_pass":token,"copies":2}
+        self.conf["max_queue"] = 1
+        self.assertEqual(self.request("/api/print", data)[0],503)
+        self.assertEqual(receipt_store.passes()[0]["remaining"],3)
+        self.conf["max_queue"] = 8
+        self.conf["max_jobs_per_hour_per_ip"] = 3
+        status, result = self.request("/api/print", data)
+        self.assertEqual(status,202)
+        self.assertEqual(app.jobs.qsize(),2)
+        self.assertEqual(len(set(result["ids"])),2)
+        self.assertEqual(receipt_store.passes()[0]["remaining"],1)
+        self.assertEqual(self.request("/api/print", data)[0],429)
+        self.assertEqual(self.request("/api/print", {**data,"copies":4})[0],400)
+        self.assertEqual(self.request("/api/print", {**data,"copies":2.5})[0],400)
+        for ident in result["ids"]:
+            self.assertEqual(receipt_store.get_job(ident)["receipt"]["ticket_number"],f"{ident:05d}")
+        with patch.object(app,"public_counts",{"meme":(2,140)}):
+            public=self.request("/api/status")[1]
+        self.assertEqual(public["counts"],{"successful":2,"memes":2,"receipts":0,"awoo":0,"estimated_paper_mm":140})
+        self.assertNotIn("Friendly fluff",json.dumps(public))
+
     def test_printer_unavailability_is_json_and_does_not_debit(self):
         token = self.issue()["token"]
         for condition in ("printer_unreachable", "cover_open", "paper_empty", "recovery_required"):

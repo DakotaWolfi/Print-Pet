@@ -109,6 +109,16 @@ def mobile_guest(browser, url, root, code):
 def desktop_admin(browser, url):
     context = browser.new_context(ignore_https_errors=True, viewport={"width": 1280, "height": 900},
                                   extra_http_headers={"X-Forwarded-Proto": "https"})
+    external = []
+
+    def approved_routes(route):
+        if urlsplit(route.request.url).hostname == "127.0.0.1":
+            route.continue_()
+        else:
+            external.append(route.request.url)
+            route.abort()
+
+    context.route("**/*", approved_routes)
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -129,6 +139,7 @@ def desktop_admin(browser, url):
     expect(page.locator(".line-editor").nth(4).get_by_alt_text("Thermal image preview")).to_be_visible()
     expect(page.locator(".line-editor").last.get_by_label("Content")).to_have_value("FMI PRINT PET")
     page.get_by_role("link", name="Settings").click()
+    page.locator("#calibration-centre summary").click()
     page.get_by_role("button", name="Print QR calibration").click()
     expect(page.locator("#flash")).to_contain_text("Dry run queued as job")
     page.get_by_role("link", name="Print History").click()
@@ -137,6 +148,16 @@ def desktop_admin(browser, url):
     page.get_by_role("button", name="View print").first.click()
     for module in range(2, 7):
         expect(page.locator("#history-text")).to_contain_text(f"{module} dots/module · EC M")
+    page.get_by_role("link", name="Settings").click()
+    calibration = page.locator("#calibration-centre")
+    calibration.evaluate("(details) => details.open = true")
+    page.get_by_label("Calibration chart").select_option("barcode")
+    page.locator("#cal-format").select_option("datamatrix")
+    expect(page.locator("#cal-barcode-note")).to_contain_text("Consider using a QR code")
+    page.get_by_label("Module sizes (dots)").fill("4, 5")
+    page.locator("#qr-calibration").click()
+    expect(page.locator("#flash")).to_contain_text("Dry run queued as job")
+    assert not external, external
     assert not errors, errors
     context.close()
 

@@ -9,6 +9,7 @@ ERRORS = {
     "pass_invalid": "This print pass is invalid. Enter a current pass or clear the pass field.",
     "pass_expired": "This print pass has expired. Ask for a new pass or clear the pass field.",
     "pass_exhausted": "This print pass has no prints left. Ask for a new pass or clear the pass field.",
+    "pass_insufficient": "This print pass has fewer prints left than the requested copies.",
     "pass_revoked": "This print pass was revoked. Ask for a new pass or clear the pass field.",
 }
 
@@ -41,11 +42,12 @@ def state(row, now):
     return "active"
 
 
-def consume(db, token, now=None):
+def consume(db, token, now=None, *, copies=1):
     now = time.time() if now is None else now
     token_hash = digest(token)
-    cursor = db.execute("""UPDATE print_passes SET remaining=remaining-1
-        WHERE token_hash=? AND revoked=0 AND (expires=0 OR expires>?) AND remaining>0""", (token_hash, now))
+    cursor = db.execute("""UPDATE print_passes SET remaining=remaining-?
+        WHERE token_hash=? AND revoked=0 AND (expires=0 OR expires>?) AND remaining>=?""", (copies, token_hash, now, copies))
     if cursor.rowcount == 0:
         row = db.execute("SELECT * FROM print_passes WHERE token_hash=?", (token_hash,)).fetchone()
-        raise InvalidPass(state(row, now))
+        reason = state(row, now)
+        raise InvalidPass("insufficient" if reason == "active" else reason)

@@ -96,17 +96,26 @@ def encode(payload):
 
 def record(kind, payload, source_ip="", user_agent="", token=None, finalize=None):
     """Debit a pass and insert the receipt in one SQLite transaction."""
+    return record_many(kind, payload, 1, source_ip, user_agent, token, finalize)[0]
+
+
+def record_many(kind, payload, copies, source_ip="", user_agent="", token=None, finalize=None):
+    """Reserve all physical copies and their audit rows together."""
     with transaction() as db:
         db.execute("BEGIN IMMEDIATE")
         if token is not None:
-            print_pass.consume(db, token)
-        cursor = db.execute("INSERT INTO receipts(created,kind,payload,state,source_ip,user_agent) VALUES(?,?,?,?,?,?)",
-                            (int(time.time()), kind, encode(payload), "queued", str(source_ip)[:64], str(user_agent)[:180]))
-        ident = cursor.lastrowid
-        if finalize is not None:
-            finalize(ident, payload)
-            db.execute("UPDATE receipts SET payload=? WHERE id=?", (encode(payload), ident))
-        return ident
+            print_pass.consume(db, token, copies=copies)
+        result = []
+        encoded = encode(payload)
+        for _ in range(copies):
+            cursor = db.execute("INSERT INTO receipts(created,kind,payload,state,source_ip,user_agent) VALUES(?,?,?,?,?,?)",
+                                (int(time.time()), kind, encoded, "queued", str(source_ip)[:64], str(user_agent)[:180]))
+            ident = cursor.lastrowid
+            if finalize is not None:
+                if finalize(ident, payload) is not False:
+                    db.execute("UPDATE receipts SET payload=? WHERE id=?", (encode(payload), ident))
+            result.append(ident)
+        return result
 
 
 def issue_pass(token, maximum, seconds, now=None):
@@ -158,11 +167,22 @@ def update_payload(job_id, payload):
                    (zlib.compress(raw, level=9), int(job_id)))
         db.commit()
 
-def complete(job_id, success, error="", confirmed=None):
+def complete(job_id, success, error="", confirmed=None, *, category=None, paper_mm=0):
     with transaction() as db:
-        db.execute("UPDATE receipts SET finished=?,state=?,error=?,printer_confirmed=? WHERE id=?",
-                   (int(time.time()), "printed" if success else "failed", str(error)[:160], confirmed, job_id))
+        changes = db.execute("UPDATE receipts SET finished=?,state=?,error=?,printer_confirmed=? WHERE id=? AND state='queued'",
+                             (int(time.time()), "printed" if success else "failed", str(error)[:160], confirmed, job_id))
+        if changes.rowcount and success and category:
+            db.execute("CREATE TABLE IF NOT EXISTS public_totals (category TEXT PRIMARY KEY, copies INTEGER, paper_mm INTEGER)")
+            db.execute("""INSERT INTO public_totals VALUES (?,1,?) ON CONFLICT(category) DO UPDATE
+                SET copies=copies+1, paper_mm=public_totals.paper_mm+excluded.paper_mm""", (category, paper_mm))
         db.commit()
+
+
+def public_totals():
+    with transaction() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='public_totals'").fetchone():
+            return {}
+        return {row[0]: (row[1], row[2]) for row in db.execute("SELECT category,copies,paper_mm FROM public_totals")}
 
 def set_reverse_dns(job_id, hostname):
     """Attach best-effort PTR result to an already recorded print job."""

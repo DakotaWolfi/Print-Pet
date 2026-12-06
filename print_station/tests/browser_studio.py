@@ -139,6 +139,17 @@ def mouse_position(page, kind="position"):
 
 
 def drag(page, x, y, *, kind="position"):
+    if kind=="resize":
+        page.locator("#studio-scroll").scroll_into_view_if_needed()
+        # Konva repaints its hit canvas on the next animation frame.
+        page.wait_for_function("""() => {
+          const handle=studioTransformer.findOne('.bottom-right');
+          if(!handle)return false;
+          const point=handle.getAbsolutePosition(),stage=$('#studio-stage');
+          const box=stage.getBoundingClientRect();
+          return stage.contains(document.elementFromPoint(box.left+point.x,box.top+point.y)) &&
+            studioStage.getIntersection(point)===handle;
+        }""")
     start=mouse_position(page,kind)
     page.mouse.move(*start);page.mouse.down();page.mouse.move(start[0]+x,start[1]+y,steps=10);page.mouse.up()
 
@@ -159,6 +170,7 @@ def desktop(browser,url):
     assert page.evaluate("activeObject().x")<origin-25, page.evaluate(
         "() => ({origin: $('#studio-render').textContent, item: {x:activeObject().x,y:activeObject().y,w:activeObject().w,h:activeObject().h,rotation:activeObject().rotation}})")
     old=page.evaluate("activeObject().w")
+    page.wait_for_function("() => previewAt===studioEpoch && !studioRequest")
     drag(page,80,55,kind="resize")
     assert page.evaluate("activeObject().w")>old
     page.locator("#studio-rotate").click()
@@ -649,6 +661,143 @@ def tall_photo_and_replacement(browser,url):
     context.close()
 
 
+def creative_playground(browser, url):
+    context,page,blocked,errors=local_browser(browser,viewport={"width":1280,"height":980})
+    page.goto(url+"#studio")
+    page.locator("#studio-templates summary").click()
+    page.get_by_role("button",name="Unauthorized AWOO warning").click()
+    page.locator("#studio-templates summary").click()
+    layers=page.locator("#studio-layers button")
+    expect(layers).to_have_count(2)
+    layers.first.click()
+    layers.last.click(modifiers=["Shift"])
+    assert page.evaluate("studioSelection.size")==2
+    page.locator("#studio-selection-tools summary").click()
+    page.get_by_role("button",name="Group",exact=True).click()
+    assert page.evaluate("artwork.objects[0].group===artwork.objects[1].group")
+    page.locator("#studio-scroll").scroll_into_view_if_needed()
+    before=page.evaluate("artwork.objects.map(({x,y,w})=>[x,y,w])")
+    drag(page,35,15)
+    moved=page.evaluate("artwork.objects.map(({x,y,w})=>[x,y,w])")
+    assert moved[0][0]!=before[0][0] and round(moved[0][0]-before[0][0],2)==round(moved[1][0]-before[1][0],2)
+    drag(page,-40,-20,kind="resize")
+    page.wait_for_function("before=>artwork.objects[0].w!==before[0][2]",arg=before)
+    page.locator("#studio-rotate").click()
+    assert page.evaluate("artwork.objects.every(item=>item.rotation===90)")
+    page.locator("#studio-lock").click()
+    assert page.evaluate("studioTransformer.nodes().length===0")
+    page.locator("#studio-hide").click()
+    page.wait_for_function("() => previewAt===studioEpoch && studioTiles.size===0")
+    assert page.evaluate("artwork.objects.every(item=>item.hidden&&item.locked)")
+    page.locator("#studio-hide").click()
+    page.locator("#studio-lock").click()
+    page.locator("#studio-member").click()
+    assert page.evaluate("studioSelection.size")==1
+    page.get_by_label("Layer name",exact=True).fill("Renamed layer")
+    page.get_by_label("Layer name",exact=True).press("Tab")
+    expect(layers.filter(has_text="Renamed layer")).to_be_visible()
+    page.locator("#studio-ungroup").click()
+    assert page.evaluate("artwork.objects.every(item=>!item.group)")
+    page.locator("#studio-undo").click()
+    assert page.evaluate("artwork.objects.every(item=>Boolean(item.group))")
+
+    page.locator("#studio-deselect").click()
+    page.get_by_role("button",name="Stickers",exact=True).click()
+    page.get_by_role("button",name="Wolf paw").click()
+    assert page.evaluate("activeObject().type")== "sticker"
+    page.get_by_label("Tool",exact=True).select_option("black")
+    page.evaluate("() => {centerStudioPaper(); window.scrollTo(0,0)}")
+    page.locator("#studio-scroll").scroll_into_view_if_needed()
+    x,y=page.evaluate("() => {const r=$('#studio-paper').getBoundingClientRect();return [r.x+35,r.y+140]}")
+    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+85,y+33,steps=12);page.mouse.up()
+    assert page.evaluate("activeObject().strokes[0].mode")== "black"
+    page.get_by_label("Tool",exact=True).select_option("erase")
+    page.locator("#studio-scroll").scroll_into_view_if_needed()
+    x,y=mouse_position(page)
+    page.mouse.click(x,y)
+    assert page.evaluate("activeObject().strokes.at(-1).mode")== "erase"
+    page.get_by_label("Tool",exact=True).select_option("select")
+    page.locator("#studio-duplicate").click()
+    page.locator("#studio-rotate").click()
+    assert page.evaluate("activeObject().rotation")==90
+
+    page.get_by_role("button",name="Fullscreen",exact=True).click()
+    expect(page.get_by_role("button",name="Exit fullscreen")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("button",name="Fullscreen",exact=True)).to_be_visible()
+    page.locator("#studio-templates summary").click()
+    page.wait_for_function("() => previewAt===studioEpoch")
+    with page.expect_download() as png:
+        page.get_by_role("button",name="Export thermal PNG").click()
+    with Image.open(png.value.path()) as exported:
+        image=page.locator("#studio-thermal").get_attribute("src").split(",",1)[1]
+        assert exported.convert("1").tobytes()==image_pixels(image).convert("1").tobytes()
+    with page.expect_download() as shared:
+        page.get_by_role("button",name="Share editable file").click()
+    shared_design=json.loads(Path(shared.value.path()).read_text())["design"]
+    assert any(item.get("group") for item in shared_design["objects"])
+    assert any(item["type"]=="drawing" for item in shared_design["objects"])
+    expect(page.locator('[data-draft-tools="studio"] p')).to_contain_text("Draft saved")
+    page.reload()
+    page.locator("#studio-templates").evaluate("details=>details.open=true")
+    expect(page.get_by_role("button",name="Restore draft",exact=True)).to_be_visible()
+    expect(layers).to_have_count(0)
+    page.get_by_role("button",name="Restore draft",exact=True).click()
+    expect(layers).to_have_count(len(shared_design["objects"]))
+    page.locator("#studio-import").set_input_files(shared.value.path())
+    expect(page.locator("#flash")).to_contain_text("template imported")
+    assert page.evaluate("artwork.objects.some(item=>item.group&&item.name==='Renamed layer')")
+    page.locator("#studio-templates summary").click()
+    page.evaluate("""() => {
+      const positions={stamp:[256,60,340,68],text:[256,123,440,65],sticker:[390,209,84,84]};
+      let index=0;
+      const objects=artwork.objects.map(item=>{
+       const [x,y,w,h]=positions[item.type]||[134+index++*98,213,90,52];
+       return {...item,x,y,w,h,rotation:0};
+      });
+      commitStudio({...artwork,objects});
+      centerStudioPaper();
+    }""")
+    page.wait_for_function("() => previewAt===studioEpoch")
+    page.evaluate("window.scrollTo(0,0)")
+    capture(page,"creative-playground-desktop.png")
+    assert not blocked,blocked
+    assert not errors,errors
+    context.close()
+
+
+def creative_touch(browser,url):
+    context,page,blocked,errors=local_browser(browser,viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+    page.goto(url+"#studio")
+    page.locator("#studio-add-text").tap()
+    page.locator("#studio-add-stamp").tap()
+    page.get_by_label("Multi-select").check()
+    page.locator("#studio-layers button").last.tap()
+    assert page.evaluate("studioSelection.size")==2
+    page.locator("#studio-selection-tools summary").tap()
+    page.locator("#studio-group").tap()
+    assert page.evaluate("artwork.objects[0].group===artwork.objects[1].group")
+    page.locator("#studio-deselect").tap()
+    page.get_by_label("Tool",exact=True).select_option("line")
+    page.locator("#studio-scroll").scroll_into_view_if_needed()
+    x,y=page.evaluate("() => {const r=$('#studio-paper').getBoundingClientRect(),s=$('#studio-scroll').getBoundingClientRect();return [r.x+32,Math.max(s.y,10)+80]}")
+    client=context.new_cdp_session(page)
+    client.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":x,"y":y}]})
+    for dx in (12,24,36,48):
+        client.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":x+dx,"y":y+dx/3}]})
+    client.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+    page.wait_for_function("() => activeObject()?.type==='drawing'")
+    assert page.evaluate("activeObject().strokes[0].points.length")==4
+    page.get_by_label("Tool",exact=True).select_option("select")
+    page.evaluate("window.scrollTo(0,0)")
+    page.get_by_role("button",name="Fullscreen",exact=True).tap()
+    expect(page.get_by_role("button",name="Exit fullscreen")).to_be_visible()
+    capture(page,"creative-playground-touch.png")
+    assert not blocked,blocked
+    assert not errors,errors
+    context.close()
+
+
 def history(browser,url,mask=None):
     context,page,blocked,errors=local_browser(browser,ignore_https_errors=True,
                                               extra_http_headers={"X-Forwarded-Proto":"https"})
@@ -692,6 +841,8 @@ def main():
                 precision(browser,conf["nfc_url"])
                 precision(browser,conf["nfc_url"],touch=True)
                 tall_photo_and_replacement(browser,conf["nfc_url"])
+                creative_playground(browser,conf["nfc_url"])
+                creative_touch(browser,conf["nfc_url"])
             finally:
                 browser.close()
                 for server in (guest,admin):server.shutdown();server.server_close()

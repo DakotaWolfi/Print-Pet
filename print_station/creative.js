@@ -37,6 +37,7 @@ function makeRow(item={type:'text'}) {
   '</div>'+
   rowField('text','Content','<input data-item="%NAME%" maxlength="2953">','content')+
   '<p data-for="barcode" class="barcode-feedback" aria-live="polite"></p>'+
+  '<p data-for="datamatrix" class="small">Dense DataMatrix symbols may be difficult to scan on thermal paper. Consider using a QR code for better general smartphone compatibility.</p>'+
   '<div data-for="columns" class="field-grid"><label>First column<input data-cell maxlength="40"></label>'+
   '<label>Second column<input data-cell maxlength="40"></label><label>Third column (optional)<input data-cell maxlength="40"></label></div>'+
   '<div data-for="image" class="image-field"><label>Image file<input type="file" class="item-upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff,.tiff,.tif"></label>'+
@@ -139,6 +140,7 @@ function updateRowImage(row) {
 
 function customData() {
  const d=Object.fromEntries(new FormData($('#custom')));
+ delete d.copies;
  d.lines=[...$('#lines').children].map(row=>{
   const block={};
   for(const field of row.querySelectorAll('[data-item]')){
@@ -419,6 +421,7 @@ function applyCurrentImage(){
   Object.assign(row,result,{remove_white:result.remove_white,white_tolerance:result.white_tolerance});
   row.querySelector('[data-item=align]').value=options.align;
   updateRowImage(row);
+  scheduleDraft('custom');
  }
  $('#image-editor').close();
 }

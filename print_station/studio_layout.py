@@ -9,6 +9,7 @@ import re
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 import graphics
+import playground_art
 import receipt_layout as receipt
 
 VERSION = 1
@@ -23,10 +24,13 @@ QR_SMALL_MODULE = 3
 QR_QUIET_MODULES = receipt.symbol_quiet("qr", 1)
 QR_CALIBRATION_TEXT = "FMI QR CALIBRATION 01"
 QR_CALIBRATION_ECC = "M"
+DATAMATRIX_ADVICE = "Dense DataMatrix symbols may be difficult to scan on thermal paper. Consider using a QR code for better general smartphone compatibility."
 LINEAR = {"code128", "ean13"}
 TEXT = {"text", "stamp"}
 SHAPES = receipt.SHAPES | {"rectangle", "ellipse"}
-TYPES = TEXT | SHAPES | receipt.BARCODES | {"image"}
+TYPES = TEXT | SHAPES | receipt.BARCODES | {"image", "sticker", "drawing"}
+FACES = {"sans": "DejaVuSans", "mono": "DejaVuSansMono", "serif": "DejaVuSerif",
+         "technical": "DejaVuSansCondensed", "headline": "DejaVuSansCondensed", "decorative": "DejaVuSerifCondensed"}
 
 
 def png(image):
@@ -69,6 +73,16 @@ def validate_item(entry):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", ident):
         raise ValueError("Invalid object ID")
     item = {"id": ident, "type": typ}
+    for key in ("locked", "hidden"):
+        if key in entry:
+            item[key] = receipt.boolean(entry, key)
+    if "name" in entry:
+        item["name"] = string(entry, "name", 48)
+    if "group" in entry:
+        group = string(entry, "group", 40)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", group):
+            raise ValueError("Invalid group ID")
+        item["group"] = group
     for key, low, high in (("x", -WORKSPACE_OVERHANG, graphics.HEAD_WIDTH + WORKSPACE_OVERHANG),
                            ("y", -WORKSPACE_OVERHANG, MAX_HEIGHT + WORKSPACE_OVERHANG),
                            ("w", 1, MAX_LAYER_WIDTH), ("h", 1, MAX_LAYER_HEIGHT), ("rotation", -360, 360)):
@@ -99,17 +113,27 @@ def validate_item(entry):
             raise ValueError("Matrix code boxes must be square")
     elif typ in TEXT:
         item.update(text=string(entry, "text", 512), size=receipt.integer(entry, "size", 28, 9, 96),
-                    font=receipt.choice(entry, "font", "sans", {"sans", "mono", "serif"}),
+                    font=receipt.choice(entry, "font", "sans", FACES),
                     align=receipt.choice(entry, "align", "left", graphics.ALIGNMENTS),
                     spacing=receipt.integer(entry, "spacing", 0, 0, 64))
         for key in ("bold", "underline", "inverse", "opaque", "glyph_rotate"):
             item[key] = receipt.boolean(entry, key)
+        for key in ("italic", "white_text"):
+            if key in entry:
+                item[key] = receipt.boolean(entry, key)
+        for key, maximum in (("letter_spacing", 16), ("outline", 8)):
+            if key in entry:
+                item[key] = receipt.integer(entry, key, 0, 0, maximum)
         if typ == "stamp":
             item.update(border=receipt.boolean({"border": entry.get("border", True)}, "border"),
                         weight=receipt.integer(entry, "weight", 3, 1, 18))
     elif typ in SHAPES:
         item.update(weight=receipt.integer(entry, "weight", 3, 1, 18),
                     filled=receipt.boolean(entry, "filled"), opaque=receipt.boolean(entry, "opaque"))
+    elif typ == "drawing":
+        item.update(playground_art.validate_drawing(entry))
+    elif typ == "sticker":
+        item["sticker"] = receipt.choice(entry, "sticker", None, playground_art.SHAPES)
     else:
         item.update(receipt.clean_photo(entry))
         item.update(transparent=receipt.boolean(entry, "transparent"),
@@ -140,6 +164,10 @@ def validate(document, conf):
         raise ValueError("Duplicate object ID")
     if sum(item["w"] * item["h"] for item in items) > MAX_PIXELS:
         raise ValueError("This design has too many large layers")
+    drawings = [item for item in items if item["type"] == "drawing"]
+    if (sum(item["source_w"]*item["source_h"] for item in drawings) > MAX_PIXELS or
+            sum(len(stroke["points"])//2 for item in drawings for stroke in item["strokes"]) > 20_000):
+        raise ValueError("This design exceeds the drawing budget")
     photos = [item for item in items if item["type"] == "image"]
     if len(photos) > int(conf["max_images_per_receipt"]) + 1 or sum(i["logo"] for i in photos) > 1 or sum(not i["logo"] for i in photos) > int(conf["max_images_per_receipt"]):
         raise ValueError("This design contains too many images")
@@ -147,22 +175,28 @@ def validate(document, conf):
 
 
 @lru_cache(maxsize=160)
-def font(face, size, bold):
-    name = {"sans": "DejaVuSans", "mono": "DejaVuSansMono", "serif": "DejaVuSerif"}[face]
-    name += "-Bold.ttf" if bold else ".ttf"
-    return ImageFont.truetype(str(Path("/usr/share/fonts/truetype/dejavu") / name), size)
+def font(face, size, bold, italic=False):
+    name = FACES[face]
+    style = ("Bold" if bold or face == "headline" else "") + (("Italic" if "Serif" in name else "Oblique") if italic else "")
+    name += ("-" + style if style else "") + ".ttf"
+    directory = Path("/usr/share/fonts/truetype/dejavu")
+    try:
+        return ImageFont.truetype(str(directory / name), size)
+    except OSError:
+        base = FACES[face].replace("Condensed", "")
+        return ImageFont.truetype(str(directory / (base + ("-Bold.ttf" if bold or face == "headline" else ".ttf"))), size)
 
 
-def wrap(text, selected_font, width):
+def wrap(text, measure, width):
     for paragraph in text.split("\n"):
         line = ""
         for token in re.findall(r"\S+|\s+", paragraph):
-            if line and selected_font.getlength(line + token.rstrip()) > width:
+            if line and measure(line + token.rstrip()) > width:
                 yield line.rstrip()
                 line = ""
-            if selected_font.getlength(token) > width:
+            if measure(token) > width:
                 for char in token:
-                    if line and selected_font.getlength(line + char) > width:
+                    if line and measure(line + char) > width:
                         yield line
                         line = ""
                     line += char
@@ -178,12 +212,17 @@ def text_bitmap(item, image):
     weight = min(item.get("weight", 3), w, h)
     inset = max(7, weight + 3) if border else (5 if stamp else 1)
     pen = ImageDraw.Draw(image)
-    color = "white" if item["inverse"] else "black"
+    outline, spacing = item.get("outline", 0), item.get("letter_spacing", 0)
+    inset += outline
+    color = "white" if item["inverse"] or item.get("white_text") else "black"
+    edge = "black" if color == "white" else "white"
     if item["inverse"]:
         pen.rectangle((0, 0, w - 1, h - 1), fill="black")
     if border:
         pen.rectangle((0, 0, w - 1, h - 1), outline=color, width=weight)
-    face = font(item["font"], item["size"], item["bold"])
+    face = font(item["font"], item["size"], item["bold"], item.get("italic", False))
+    def measure(line):
+        return (sum(face.getlength(char) for char in line) + max(0, len(line)-1)*spacing) if spacing else face.getlength(line)
     ascent, descent = face.getmetrics()
     step = max(ascent + descent, item["spacing"])
     y = inset
@@ -206,13 +245,19 @@ def text_bitmap(item, image):
                 x += cell
             y += cell
         return None
-    for line in wrap(item["text"], face, max(1, w - inset * 2)):
+    for line in wrap(item["text"], measure, max(1, w - inset * 2)):
         if y + ascent > h - inset:
             return "Text continues outside its box. Increase the height."
-        extent = face.getlength(line)
+        extent = measure(line)
         x = (w - extent) / 2 if item["align"] == "center" else (
             w - inset - extent if item["align"] == "right" else inset)
-        pen.text((x, y), line, font=face, fill=color, anchor="lt")
+        if spacing:
+            cursor = x
+            for char in line:
+                pen.text((cursor, y+ascent), char, font=face, fill=color, anchor="ls", stroke_width=outline, stroke_fill=edge)
+                cursor += face.getlength(char) + spacing
+        else:
+            pen.text((x, y), line, font=face, fill=color, anchor="lt", stroke_width=outline, stroke_fill=edge)
         if item["underline"] and line:
             pen.line((x, y + ascent + 1, x + extent, y + ascent + 1), fill=color, width=1)
         y += step
@@ -293,6 +338,8 @@ def tile(item):
     typ = item["type"]
     if typ in receipt.BARCODES:
         return barcode_tile(item)[0], None
+    if typ in ("drawing", "sticker"):
+        return playground_art.artwork_tile(item), None
     if typ == "image":
         decoded = graphics.decode_png(item["image"], graphics.HEAD_WIDTH, max_height=graphics.MAX_PHOTO_HEIGHT)
         mask = graphics.photo_mask(item["mask"], decoded.size) if item.get("mask") else None
@@ -368,7 +415,9 @@ def encode(bitmap, mode):
 
 def compose(document, conf, *, preview=False):
     design = validate(document, conf)
-    objects = design["objects"]
+    objects = [item for item in design["objects"] if not item.get("hidden")]
+    if not objects and not preview:
+        raise ValueError("Show at least one layer before printing")
     width = design["width"]
     minimum = design["length"]
     if not design["automaticLength"] and not minimum:
@@ -444,6 +493,21 @@ def compose(document, conf, *, preview=False):
             ident = item["id"]
             caution = f"Below {QR_SMALL_MODULE} dots per module. Use {QR_DEFAULT_MODULE} for more reliable printing."
             warnings[ident] = (warnings[ident] + " " if ident in warnings else "") + caution
+        if item["type"] in receipt.BARCODES and item["type"] != "qr" and item["id"] in symbols:
+            ident, module = item["id"], item["module"]
+            ink = symbols[ident][1]
+            quiet = receipt.symbol_quiet(item["type"],module)*2
+            columns = (ink.width-quiet)//module
+            recommended = 3 if item["type"] in LINEAR else 4
+            advice = []
+            if module < recommended:
+                advice.append(f"Try {recommended} dots per module for physical prints.")
+            if (columns*recommended + 2*receipt.symbol_quiet(item["type"],recommended)) > width:
+                advice.append("This payload exceeds the paper width at the recommended module size.")
+            if item["type"] == "datamatrix" and max(ink.height//module, columns) >= 32:
+                advice.append(DATAMATRIX_ADVICE)
+            if advice:
+                warnings[ident] = " ".join(filter(None,(warnings.get(ident),*advice)))
     return {"image": png(safe), "tiles": tiles, "warnings": warnings, "capacities": capacities,
             "qr_sizes": qr_sizes, "qr_decoded": qr_decoded, "width": width, "height": length}
 

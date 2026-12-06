@@ -50,46 +50,49 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <a href="#home" data-page="home">Overview</a><a href="#fines" data-page="fines">AWOO Fines</a><a href="#custom-fine" data-page="custom-fine">Custom Fine</a><a href="#custom" data-page="custom">Receipt Designer</a><a href="#studio" data-page="studio">Meme Studio</a><a href="#history" data-page="history" data-admin-nav>Print History</a><a href="#settings" data-page="settings" data-admin-nav>Settings</a>
 </nav><div id="flash" role="status"></div><div class="card" id="challenge-panel" hidden><h3>Guest print authorization</h3><p id="challenge-instructions">Scan the Print Pet display or enter its six-digit code.</p><label id="code-label">Code on printer display<input id="challenge-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="000000"></label><label>Temporary print pass<input id="print-pass" maxlength="32" spellcheck="false" autocomplete="off" placeholder="Optional temporary pass"></label></div>
 <section class="panel" id="page-home">
-<div class="card"><h2>Welcome to the AWOO Fine Office</h2><p>Issue silly fines, build custom thermal receipts, and review print history. The direct Ethernet printer is not accessible to browsers.</p><div class="controls"><button id="goto-fines">Issue AWOO fine</button><button class="secondary" id="goto-custom-fine">Custom fine</button><button class="secondary" id="goto-custom">Receipt Designer</button><button class="secondary" id="goto-studio">Meme Studio</button></div></div>
+<div class="card"><h2>Welcome to the AWOO Fine Office</h2><p>Issue silly fines, build custom thermal receipts, and review print history. The direct Ethernet printer is not accessible to browsers.</p><div class="controls"><button id="goto-fines">Issue AWOO fine</button><button class="secondary" id="goto-custom-fine">Custom fine</button><button class="secondary" id="goto-custom">Receipt Designer</button><button class="secondary" id="goto-studio">Meme Studio</button></div><p id="station-pet" aria-live="polite"></p><p id="station-counts" class="small"></p></div>
 <div class="card"><h2>Station activity</h2><p id="health">Checking station…</p><p class="small">Requests are rate-limited. Queued does not mean printed. Print history is visible only to administrators.</p></div>
 </section>
 <section class="panel" id="page-fines" hidden><div class="grid"><div class="card"><h2>Issue an AWOO Fine</h2>
-<form id="fine"><div class="two"><label>Offender<input name="name" maxlength="40" required placeholder="Suspicious Wolf"></label><label>Issued by<input name="issuer" maxlength="80"></label></div>
+<div data-draft-tools="fine"></div><form id="fine"><div class="two"><label>Offender<input name="name" maxlength="40" required placeholder="Suspicious Wolf"></label><label>Issued by<input name="issuer" maxlength="80"></label></div>
 <label>Offence<select name="offence"><option>Unlicensed AWOO</option><option>Excessive howling</option><option>Unauthorized tail wagging</option><option>Being suspiciously fluffy</option><option>Disturbing the peace with AWOOOO</option><option>Other</option></select></label>
 <div class="two"><label>Fine amount<input name="amount" type="number" min="0" step=".01" value="350"></label><label>Currency<input name="currency" maxlength="8" value="CHF"></label></div>
 <label>Location<input name="location" maxlength="80" placeholder="40C3"></label><label>Officer notes<textarea name="message" maxlength="160" required></textarea></label>
-<div class="controls"><button type="submit">Print AWOO fine</button><button type="reset" class="secondary">Clear</button></div></form></div>
+<div class="controls"><label>Copies<input name="copies" type="number" class="print-copies" min="1" max="3" step="1" value="1"></label><button type="submit">Print AWOO fine</button><button type="reset" class="secondary">Clear</button></div></form></div>
 <div class="card"><h2>Fine preview</h2><div class="receipt" id="fine-preview"></div></div></div></section>
 <section class="panel" id="page-custom-fine" hidden><div class="grid">
 <div class="card"><h2>Issue a Custom Fine</h2>
 <p class="small">Make up your own silly fine without building a receipt from scratch. Always a parody, never a real demand for payment.</p>
-<form id="custom-fine">
+<div data-draft-tools="custom-fine"></div><form id="custom-fine">
 <div class="two"><label>Fine heading<input name="fine_title" maxlength="40" value="OFFICIAL FLUFF CITATION" required></label><label>Status<input name="fine_status" maxlength="30" value="UNPAID" required></label></div>
 <div class="two"><label>Offender<input name="name" maxlength="40" required placeholder="Suspicious Wolf"></label><label>Issued by<input name="issuer" maxlength="80" placeholder="Officer Jenna"></label></div>
 <label>Custom offence<input name="offence" maxlength="80" required placeholder="Illegal levels of fluffiness"></label>
 <div class="two"><label>Fine amount<input name="amount" type="number" min="0" step=".01" value="350"></label><label>Currency<input name="currency" maxlength="8" value="CHF"></label></div>
 <label>Location<input name="location" maxlength="80" placeholder="FMI Labs"></label>
 <label>Officer notes<textarea name="message" maxlength="160" required placeholder="Explain this extraordinarily serious fluffy infraction"></textarea></label>
-<div class="controls"><button type="submit">Print custom fine</button><button type="reset" class="secondary">Clear</button></div>
+<div class="controls"><label>Copies<input name="copies" type="number" class="print-copies" min="1" max="3" step="1" value="1"></label><button type="submit">Print custom fine</button><button type="reset" class="secondary">Clear</button></div>
 </form></div><div class="card"><h2>Custom fine preview</h2><div class="receipt" id="custom-fine-preview"></div><p class="small">Ticket number and issue time are added when printing.</p></div>
 </div></section>
 <section class="panel" id="page-custom" hidden><div class="grid"><div class="card"><div class="receipt-heading"><h2>Receipt Designer</h2><button type="button" id="open-studio" class="secondary">Open in Meme Studio</button></div>
 <p>Build a receipt with up to 25 elements. Add text, photos, frames and scannable codes. Save a template to reuse it on this device.</p>
 <form id="custom"><label>Title<input name="title" maxlength="48" value="FMI CUSTOM RECEIPT" required></label><label>Subtitle<input name="subtitle" maxlength="64" value="Officially unofficial"></label>
-<details class="card" id="receipt-templates" style="padding:12px"><summary>My local templates</summary><label>Saved templates<select id="template-list"><option value="">Choose a template</option></select></label><div class="controls"><button type="button" id="save-template">Save current</button><button type="button" class="secondary" id="load-template">Load</button><button type="button" class="secondary" id="delete-template">Delete</button><button type="button" class="secondary" id="export-template">Export JSON</button><label style="display:inline-flex;align-items:center;gap:5px;margin:0">Import JSON <input type="file" id="import-template" accept="application/json,.json" style="max-width:200px"></label></div></details><h3>Receipt content</h3><div id="lines"></div>
+<details class="card" id="receipt-templates" style="padding:12px"><summary>Templates</summary><label>Built-in receipt<select id="receipt-builtins"></select></label><button id="receipt-builtin-load" type="button" class="secondary">Open built-in</button><div data-draft-tools="custom"></div><label>Saved templates<select id="template-list"><option value="">Choose a template</option></select></label><div class="controls"><button type="button" id="save-template">Save current</button><button type="button" class="secondary" id="load-template">Load</button><button type="button" class="secondary" id="delete-template">Delete</button><button type="button" class="secondary" id="export-template">Export JSON</button><button type="button" class="secondary" id="share-receipt">Share editable file</button><label style="display:inline-flex;align-items:center;gap:5px;margin:0">Import JSON <input type="file" id="import-template" accept="application/json,.json" style="max-width:200px"></label></div></details><h3>Receipt content</h3><div id="lines"></div>
 <div class="controls"><button type="button" class="secondary" id="add-line">+ Add receipt element</button></div>
 <label>Footer<input name="footer" maxlength="100" value="AWOO responsibly!"></label>
-<div class="controls"><button type="submit">Print custom receipt</button><button type="button" class="secondary" id="reset-custom">Reset</button></div></form></div>
+<div class="controls"><label>Copies<input form="custom" name="copies" class="print-copies" type="number" min="1" max="3" value="1" step="1"></label><button type="submit">Print custom receipt</button><button type="button" class="secondary" id="reset-custom">Reset</button></div></form></div>
 <div class="card receipt-editor-preview"><h2>Receipt preview</h2><p id="preview-width" class="small"></p><div id="custom-paper"><div id="custom-preview"></div></div><p class="small">The Epson uses its own text font and barcode encoder. The preview shows the layout and thermal image.</p></div></div></section>
 <section class="panel studio" id="page-studio" hidden>
  <div class="studio-heading">
   <div><h2>Meme Studio</h2><p>Make a collage, stamp a warning, or put two codes side by side.</p></div>
-  <button type="button" id="studio-print" class="studio-print">Print artwork</button>
+  <div class="controls"><button type="button" id="studio-focus" class="secondary" aria-pressed="false">Fullscreen</button><label>Copies<input id="studio-copies" class="print-copies" type="number" min="1" max="3" value="1" step="1"></label><button type="button" id="studio-print" class="studio-print">Print artwork</button></div>
  </div>
  <div class="studio-toolbar" aria-label="Add to paper">
   <button type="button" id="studio-add-text">Text</button>
   <label class="studio-file secondary">Add photo<input id="studio-upload" type="file" accept="image/*,.tif,.tiff"></label>
   <button type="button" id="studio-add-stamp" class="secondary">Warning stamp</button>
+  <label class="studio-insert">Tool<select id="studio-tool" aria-label="Tool"><option value="select">Select</option><option value="marquee">Select area</option><option value="black">Black brush</option><option value="white">White brush</option><option value="erase">Eraser</option><option value="line">Straight line</option></select></label>
+  <label id="studio-brush-size" hidden>Brush dots<input id="studio-weight" type="number" min="1" max="48" value="5"></label>
+  <button type="button" class="secondary" id="studio-stickers">Stickers</button>
   <label class="studio-insert">Add code<select id="studio-add-code"><option value="">Choose format</option><option value="qr">QR Code</option><option value="code128">Code 128</option><option value="ean13">EAN-13</option><option value="datamatrix">DataMatrix</option><option value="aztec">Aztec</option></select></label>
   <label class="studio-insert">Add shape<select id="studio-add-shape"><option value="">Choose shape</option><option value="frame">Frame</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option><option value="line">Horizontal line</option><option value="vertical">Vertical line</option><option value="separator">Separator</option></select></label>
  </div>
@@ -115,11 +118,19 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
     </div>
     <div id="studio-raster" hidden><img id="studio-thermal" alt="Complete black-and-white thermal print preview"></div>
    </div>
-   <div class="studio-status"><output id="studio-size"></output><output id="studio-render" role="status"></output></div>
+   <p id="studio-consumption" class="small studio-length-warning"></p><div class="studio-status"><output id="studio-size"></output><output id="studio-render" role="status"></output></div>
    <p id="studio-length-warning" class="small studio-length-warning" role="status" hidden></p>
   </div>
   <aside>
-   <section class="card studio-layers"><h3>Layers</h3><ol id="studio-layers"></ol>
+   <section class="card studio-layers"><h3>Layers</h3>
+    <label class="check"><input id="studio-multi" type="checkbox">Multi-select</label>
+    <div class="controls"><button type="button" id="studio-select-all" class="secondary">Select all</button><button type="button" id="studio-deselect" class="secondary">Deselect all</button></div>
+    <ol id="studio-layers"></ol>
+    <details id="studio-selection-tools" hidden><summary>Selection tools</summary>
+      <div class="controls"><button id="studio-group" type="button" class="secondary">Group</button><button id="studio-ungroup" type="button" class="secondary">Ungroup</button><button id="studio-member" type="button" class="secondary">Edit this member</button>
+      <button id="studio-lock" type="button" class="secondary">Lock</button><button id="studio-hide" type="button" class="secondary">Hide</button></div>
+      <label>Arrange<select id="studio-arrange"><option value="">Choose alignment</option><option value="left">Align left</option><option value="x">Align vertical centres</option><option value="right">Align right</option><option value="top">Align top</option><option value="y">Align horizontal centres</option><option value="bottom">Align bottom</option><option value="spread-x">Distribute horizontally</option><option value="spread-y">Distribute vertically</option></select></label>
+    </details>
     <div class="controls studio-layer-actions" id="studio-layer-actions" hidden>
      <button type="button" class="secondary" data-layer="front">To front</button>
      <button type="button" class="secondary" data-layer="up">Forward</button>
@@ -145,11 +156,13 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
     <label class="check"><input id="studio-autoscroll" type="checkbox" checked>Auto-scroll while dragging</label>
     <p class="small">Hold Alt to bypass snapping. Drag empty workspace to pan on touch, or drag with the middle mouse button.</p>
    </details>
-   <details class="card" id="studio-templates"><summary>Templates</summary>
+   <details class="card" id="studio-templates"><summary>Templates and export</summary>
+    <div data-draft-tools="studio"></div><label>Built-in category<select id="studio-gallery-category"></select></label><div id="studio-gallery" class="asset-gallery"></div>
     <label>Artwork name<input id="studio-title" maxlength="64" value="Meme Studio"></label>
     <label>Saved templates<select id="studio-template-list"></select></label>
     <div class="controls"><button type="button" id="studio-save">Save</button><button type="button" class="secondary" id="studio-load">Load</button>
-     <button type="button" class="secondary" id="studio-delete-template">Delete</button><button type="button" class="secondary" id="studio-export">Export JSON</button></div>
+     <button type="button" class="secondary" id="studio-delete-template">Delete</button><button type="button" class="secondary" id="studio-export">Export JSON</button><button type="button" class="secondary" id="studio-share">Share editable file</button><button type="button" class="secondary" id="studio-png">Export thermal PNG</button></div>
+    <label class="check"><input id="studio-png-margin" type="checkbox">Include configured horizontal blank margin</label>
     <label>Import JSON<input id="studio-import" type="file" accept="application/json,.json"></label>
    </details>
   </aside>
@@ -179,7 +192,7 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <h3>Receipt pictures</h3><div class="two"><label>Maximum pictures per receipt<input name="max_images_per_receipt" type="number" min="1" max="25" step="1" required></label><label>Maximum picture width (dots)<input name="image_width_dots" type="number" min="128" max="512" step="8" required></label></div><label>Maximum source image upload (MiB)<input name="max_image_upload_mib" type="number" min="1" max="12" step="1" required></label><p class="small">An 80 mm roll has up to 512 printable dots (about 72 mm) in standard column mode. Photos keep their proportions unless you crop them.</p><h3>Visitor print limits</h3><div class="two"><label>Prints per IP per rolling hour<input name="max_jobs_per_hour_per_ip" type="number" min="1" max="100" step="1" required></label><label>Minimum seconds between visitor prints (global)<input name="global_min_interval_seconds" type="number" min="0" max="3600" step="1" required></label></div><p class="small">Default: 6 prints per IP per rolling 60 minutes and a 10-second global cooldown. The cooldown applies across visitors; authenticated NFC owner prints are exempt. Queue capacity stays limited.</p><label class="check"><input name="logo_enabled" type="checkbox">Print logo</label><label class="check"><input name="dry_run" type="checkbox">Dry run</label><label class="check"><input name="challenge_enabled" type="checkbox">Require six-digit web print code (shown on e-paper)</label>
 <label class="check"><input name="pet_draft_reactions" type="checkbox">Pet reacts to completed fine fields</label>
 
-<div class="controls"><button type="submit">Save settings</button></div></form></div>
+<label class="check"><input name="pet_personality" type="checkbox">Print Pet personality</label><label>Cutter allowance for estimates (mm, 0 uses the detected model)<input name="cutter_allowance_mm" type="number" min="0" max="50" step="1"></label><div class="controls"><button type="submit">Save settings</button></div></form></div>
 <div><section class="card" id="pass-panel" hidden><h2>Temporary print passes</h2>
 <p>Each pass has its own print allowance and optional expiry. Visitor rate limits still apply.</p>
 <form id="issue-pass-form" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;margin:12px 0">
@@ -192,14 +205,23 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <img id="owner-pass-qr" alt="Temporary print pass QR code" hidden style="display:block;max-width:180px;background:white">
 <div id="pass-list"></div></section><section class="card" id="printer-details" hidden><h2>Printer diagnostics</h2>
 <dl id="diagnostics-list"></dl><div class="controls"><button class="secondary" id="refresh-diagnostics" type="button">Refresh diagnostics</button>
-<button class="secondary" id="qr-calibration" type="button">Print QR calibration</button></div>
-<p class="small">Scan the five labelled samples at the current printer density. Start with 4 dots per module and compare repeat scans.</p></section>
+</div><details id="calibration-centre"><summary>Calibration centre</summary>
+<label>Calibration chart<select id="cal-chart"><option value="qr">Standard QR strip (2–6 dots)</option><option value="barcode">Custom barcode strip</option><option value="image">Image dithering</option><option value="thermal">Thermal response</option><option value="ruler">Physical ruler</option></select></label>
+<div id="cal-barcode" hidden class="field-grid"><label>Barcode format<select id="cal-format"><option value="qr">QR Code</option><option value="datamatrix">DataMatrix</option><option value="aztec">Aztec</option><option value="code128">Code 128</option><option value="ean13">EAN-13</option></select></label>
+<label>Payload<select id="cal-payload"><option value="short">Short</option><option value="dense">Dense</option></select></label>
+<label>Module sizes (dots)<input id="cal-modules" value="2, 3, 4, 5, 6" maxlength="24"></label>
+<label id="cal-qr-ecc">QR error correction<select id="cal-ecc"><option>L</option><option selected>M</option><option>Q</option><option>H</option></select></label>
+<label id="cal-aztec-field" hidden>Aztec error correction (%)<input id="cal-aztec-ecc" type="number" min="5" max="95" value="23"></label></div>
+<p id="cal-barcode-note" class="small" hidden></p><label id="cal-image-field" hidden>Local reference image (optional, up to 2 MiB)<input id="cal-image" type="file" accept="image/*"></label>
+<button class="secondary" id="qr-calibration" type="button">Print QR calibration</button>
+<p class="small">Scan the five labelled samples at the current printer density. Start with 4 dots per module and compare repeat scans.</p></details></section>
 
 <div class="card"><h2>Header image</h2><img id="logo" src="/api/logo" alt="Header image" onerror="this.hidden=true">
 <label>Upload logo (administrator)<input type="file" id="upload" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff"></label>
 <button class="secondary" id="remove-logo">Remove logo</button>
 <p class="small">Keep this station on a trusted local network. The administrator token is sent only to the station.</p></div></div></div></section>
 </main>
+<dialog id="sticker-library" aria-labelledby="sticker-title"><h2 id="sticker-title">Stickers and stamps</h2><label>Category<select id="sticker-category"></select></label><div class="asset-gallery" id="sticker-grid"></div><button class="secondary" type="button" id="sticker-close">Close</button></dialog>
 <dialog id="image-editor" aria-labelledby="image-editor-title">
 <h2 id="image-editor-title">Edit image</h2>
 <div class="grid"><div>
@@ -239,7 +261,7 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <button id="image-reset" type="button" class="secondary">Reset edits</button></div>
 </dialog>
 <script src="/vendor/konva-10.13.0.min.js"></script><script src="/vendor/sortable-1.15.7.min.js"></script>
-<script src="/crop.js"></script><script src="/creative.js"></script><script src="/studio.js"></script><script>
+<script src="/crop.js"></script><script src="/creative.js"></script><script src="/studio.js"></script><script src="/playground.js"></script><script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c]));
 let settings={station_name:'FMI PRINT STATION',subtitle:'Department of Unlicensed Howling',footer:'AWOO responsibly!',
@@ -281,7 +303,7 @@ async function responseData(response){
   const error=new Error(data?.error||'Request failed ('+response.status+')');
   error.code=data?.code;
   if(error.code==='guest_code_invalid')$('#challenge-code').value='';
-  if(/^pass_/.test(error.code||''))$('#print-pass').value='';
+  if(/^pass_/.test(error.code||'')&&error.code!=='pass_insufficient')$('#print-pass').value='';
   throw error;
  }
  return data;
@@ -297,7 +319,7 @@ async function api(path,method='GET',body,overrideToken){
 }
 function printCredentials(){return {challenge_code:$('#challenge-code').value.trim(),print_pass:$('#print-pass').value.trim()}}
 function printAccepted(result){if(result.guest_code_used)$('#challenge-code').value='';refresh()}
-function fineData(){return {...Object.fromEntries(new FormData($('#fine'))),...printCredentials()}}
+function fineData(){return {...Object.fromEntries(new FormData($('#fine'))),copies:Number($('#fine').elements.copies.value),...printCredentials()}}
 function drawFine(){
  const f=fineData(),line='--------------------------------';
  const lines=[settings.station_name,settings.subtitle,line,'AWOO FINE',
@@ -312,10 +334,10 @@ function drawFine(){
  $('#fine-preview').textContent=lines.join('\n');
 }
 $('#fine').addEventListener('input',drawFine);$('#fine').addEventListener('change',drawFine);$('#fine').addEventListener('reset',()=>setTimeout(drawFine,0));
-$('#fine').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const result=await api('/api/print','POST',fineData());notice('Queued receipt #'+result.id+'; check history for the outcome');printAccepted(result)}catch(err){notice(err.message,true)}finally{b.disabled=false}};
+$('#fine').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{if(!confirmedCopies($('#fine').elements.copies,($('#fine-preview').textContent.split('\n').length+2)*30))return;const result=await api('/api/print','POST',fineData());notice('Queued receipt #'+result.id+'; check history for the outcome');printAccepted(result)}catch(err){notice(err.message,true)}finally{b.disabled=false}};
 
 function customFineData(){
- return {...Object.fromEntries(new FormData($('#custom-fine'))),...printCredentials(),custom_fine:true};
+ return {...Object.fromEntries(new FormData($('#custom-fine'))),...printCredentials(),copies:Number($('#custom-fine').elements.copies.value),custom_fine:true};
 }
 function drawCustomFine(){
  const f=customFineData(),line='--------------------------------';
@@ -338,6 +360,7 @@ $('#custom-fine').addEventListener('reset',()=>setTimeout(drawCustomFine,0));
 $('#custom-fine').onsubmit=async e=>{
  e.preventDefault();const b=e.submitter;b.disabled=true;
  try{
+  if(!confirmedCopies($('#custom-fine').elements.copies,($('#custom-fine-preview').textContent.split('\n').length+2)*30))return;
   const result=await api('/api/print','POST',customFineData());
   notice('Custom fine #'+result.id+' queued; check history for outcome');printAccepted(result);
  }catch(err){notice(err.message,true)}
@@ -396,7 +419,7 @@ $('#custom').onsubmit=async e=>{
  if(data.lines.some(x=>x.type==='image'&&!x.image))return notice('Choose an image or remove the empty image block',true);
  if(data.lines.filter(x=>x.type==='image').length>Number(settings.max_images_per_receipt||2))return notice('Too many images for this receipt',true);
  b.disabled=true;
- try{const result=await api('/api/custom','POST',{...data,...printCredentials()});notice('Custom receipt #'+result.id+' queued; check history for outcome');printAccepted(result)}
+ try{const copies=confirmedCopies($('#custom').elements.copies,receiptEstimatedDots());if(!copies)return;const result=await api('/api/custom','POST',{...data,copies,...printCredentials()});notice('Custom receipt #'+result.id+' queued; check history for outcome');printAccepted(result)}
  catch(err){notice(err.message,true)}
  finally{b.disabled=false}
 };
@@ -451,6 +474,7 @@ async function refresh(){
   const data=await api('/api/status');
   if(data.image_settings)Object.assign(settings,data.image_settings);
   if(data.studio_settings)Object.assign(studioLimits,data.studio_settings);
+  refreshPlayground(data);
   $('#printer-recovery-warning').hidden=!data.printer_recovery_required;
   $('#printer-recovered').hidden=!data.printer_recovery_required;
   $('#challenge-panel').hidden=!data.challenge_enabled&&!$('#print-pass').value;
@@ -461,7 +485,7 @@ async function refresh(){
     ' · Printed '+data.stats.printed+' · Failed '+data.stats.failed;
   $('#mode').textContent=data.dry_run?'DRY RUN':'LIVE PRINT';
   drawCustom();
-  if(location.hash==='#studio')showStudio();
+  if(location.hash==='#studio'&&(!studioView||artwork.width!==printableWidth()))showStudio();
  }catch(err){$('#health').textContent=err.message}
 }
 function lockHistory(){historyUnlocked=false;historyJobs=[];$('#history-list').replaceChildren();$('#history-detail').hidden=true;$('#history-text').textContent='';$('#history-meta').textContent='';$('#history-lock').hidden=false;$('#history-private').hidden=true;$('#history-token').value='';$('#token').value='';$('#settings-form').hidden=true}
@@ -475,7 +499,7 @@ $('#history-unlock').onclick=async()=>{if(!secureAdmin)return notice('HTTPS requ
   renderHistory(data.jobs);
   notice('Private history unlocked');
 }catch(e){notice('Access denied: '+e.message,true)}};
-function renderHistory(jobs){historyJobs=jobs;const list=$('#history-list');list.replaceChildren();for(const job of jobs){const row=document.createElement('div');row.className='history-item';const left=document.createElement('div');const date=new Date(job.created*1000).toLocaleString();const type=job.receipt.calibration==='qr'?'QR CALIBRATION':job.receipt.design_mode==='studio'?'MEME STUDIO':job.kind.toUpperCase();left.textContent='#'+job.id+' · '+date+' · '+type+' · '+job.state.toUpperCase()+(job.error?' · '+job.error:'');const b=document.createElement('button');b.className='secondary';b.textContent='View print';b.onclick=()=>showPrint(job);const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit / Reprint';edit.onclick=()=>loadJob(job);row.append(left,b,edit);list.appendChild(row)}if(!jobs.length)list.textContent='No jobs yet'}
+function renderHistory(jobs){historyJobs=jobs;const list=$('#history-list');list.replaceChildren();for(const job of jobs){const row=document.createElement('div');row.className='history-item';const left=document.createElement('div');const date=new Date(job.created*1000).toLocaleString();const type=job.receipt.calibration?(job.receipt.calibration==='qr'?'QR CALIBRATION':'CALIBRATION'):job.receipt.design_mode==='studio'?'MEME STUDIO':job.kind.toUpperCase();left.textContent='#'+job.id+' · '+date+' · '+type+' · '+job.state.toUpperCase()+(job.error?' · '+job.error:'');const b=document.createElement('button');b.className='secondary';b.textContent='View print';b.onclick=()=>showPrint(job);const edit=document.createElement('button');edit.className='secondary';edit.textContent='Edit / Reprint';edit.onclick=()=>loadJob(job);row.append(left,b,edit);list.appendChild(row)}if(!jobs.length)list.textContent='No jobs yet'}
 $('#load-history').onclick=async()=>{if(!historyUnlocked)return notice('Unlock history first',true);try{const data=await api('/api/history');renderHistory(data.jobs);notice('History loaded')}catch(err){notice(err.message,true)}};
 function showPrint(job){
  $('#history-detail').hidden=false;
@@ -512,7 +536,7 @@ async function unlockSettings(silent=false){
    $('#issue-pass-time-limit').checked=true;updatePassTimeLimit();
    $('#pass-panel').hidden=false;
    drawFine();drawCustomFine();drawCustom();
-   refreshDiagnostics();refreshPasses();
+   refreshDiagnostics();refreshPasses();refresh();
    if(!silent)notice('Settings unlocked; browser remembered for 30 days');
  }catch(err){
    if(!silent)notice(err.message,true);
@@ -530,13 +554,13 @@ $('#admin-logout').onclick=async()=>{
    $('#printer-discovery-result').textContent='Waiting for printer diagnostics…';
    $('#owner-pass').textContent='';
    for(const field of ['#owner-pass-qr','#owner-pass-link']){$(field).hidden=true;$(field).removeAttribute(field.endsWith('qr')?'src':'href')}
-   notice('This browser was forgotten');
+   notice('This browser was forgotten');refresh();
  }catch(err){notice(err.message,true)}
 };
 $('#settings-form').onsubmit=async e=>{
  e.preventDefault();
  const form=e.target,data=Object.fromEntries(new FormData(form));
- for(const k of ['logo_enabled','dry_run','challenge_enabled','pet_draft_reactions'])data[k]=form.elements[k].checked;
+ for(const k of ['logo_enabled','dry_run','challenge_enabled','pet_draft_reactions','pet_personality'])data[k]=form.elements[k].checked;
  data.cut=data.cut_mode!=='none';
  try{settings=await api('/api/settings','POST',data);updateDiscoveryMode(settings);notice('Settings saved');drawFine();drawCustomFine();refresh();refreshDiagnostics()}
  catch(err){notice(err.message,true)}
@@ -630,7 +654,7 @@ $('#refresh-diagnostics').onclick=async e=>{const b=e.currentTarget;b.disabled=t
 $('#qr-calibration').onclick=async e=>{
  const button=e.currentTarget;button.disabled=true;
  try{
-  const job=await api('/api/qr/calibration','POST',{});
+  const job=await api('/api/qr/calibration','POST',await calibrationOptions());
   const mode=settings.dry_run?'Dry run queued':'QR calibration queued';
   notice(mode+' as job #'+job.id);
   refresh();
@@ -640,5 +664,5 @@ $('#qr-calibration').onclick=async e=>{
 $('#refresh-passes').onclick=refreshPasses;
 $('#upload').onchange=async()=>{const file=$('#upload').files[0];if(!file)return;if(file.size>1500000)return notice('Max file size is 1.5MB',true);const encoded=await new Promise((res,rej)=>{const reader=new FileReader();reader.onload=()=>res(reader.result.split(',')[1]);reader.onerror=rej;reader.readAsDataURL(file)});try{await api('/api/logo','POST',{data:encoded});$('#logo').hidden=false;$('#logo').src='/api/logo?v='+Date.now();notice('Logo uploaded')}catch(err){notice(err.message,true)}};
 $('#remove-logo').onclick=async()=>{try{await api('/api/logo/remove','POST',{});$('#logo').hidden=true;notice('Logo removed')}catch(err){notice(err.message,true)}};
-initStudio();drawFine();refresh();if(secureAdmin)unlockSettings(true);
+initStudio();initPlayground();drawFine();refresh();if(secureAdmin)unlockSettings(true);
 </script></body></html>

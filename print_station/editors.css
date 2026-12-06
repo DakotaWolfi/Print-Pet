@@ -69,3 +69,23 @@
 #receipt-templates summary,#photo-tones summary{cursor:pointer;color:var(--blue)}
 #photo-tones{margin:8px 0}
 @media(max-width:760px){.receipt-editor-preview{position:static}}
+
+.asset-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:6px;margin:10px 0;max-height:245px;overflow:auto}
+.asset-gallery button{min-width:0;font-size:12px;overflow-wrap:anywhere}
+.asset-thumb{display:block;width:52px;height:44px;background:white;color:black;margin:0 auto 5px;line-height:44px;image-rendering:pixelated;text-align:center;border-radius:3px;font-size:15px;font-family:monospace}
+#studio-brush-size input,.print-copies{width:72px}
+#studio-layers button[data-layer-flags]::before{content:attr(data-layer-flags);color:var(--studio-accent)}
+.studio-focus{position:fixed;inset:0;z-index:30;background:var(--bg);overflow:auto;padding:12px}
+.studio-focus .studio-scroll{height:calc(100dvh - 255px);min-height:300px}
+.studio-focus .studio-heading h2{margin:0}
+body:has(.studio-focus:not([hidden])){overflow:hidden}
+body:has(.studio-focus:not([hidden])) #flash{position:fixed;bottom:0;z-index:31;background:var(--card);margin:0;padding:4px 8px;pointer-events:none}
+[data-draft-tools] .controls{margin:6px 0}
+[data-draft-tools] p{margin:6px 0}
+@media(max-width:760px){.studio-focus .studio-scroll{height:calc(100dvh - 315px);min-height:240px}.studio-heading{flex-wrap:wrap}}
+.studio-heading>.controls{align-items:center;margin:0}
+.studio-heading>.controls label{display:flex;align-items:center;gap:6px;margin:0}
+.pet-idle::before{content:'🐾 ';display:inline-block;animation:pet-breathe 5s ease-in-out infinite}
+@keyframes pet-breathe{50%{transform:translateY(-2px)}}
+@media(prefers-reduced-motion:reduce){.pet-idle::before{animation:none}}
+#studio-focus{touch-action:manipulation}

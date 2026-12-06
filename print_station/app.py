@@ -27,13 +27,14 @@ import print_pass
 import printer_status
 import receipt_layout
 import studio_layout
+import calibration as calibration_chart
 from PIL import Image
 from draft_reaction import submit as react_to_draft
 from image_prepare import prepare_receipt_image, MAX_UPLOAD
 IMAGE_PREPARE_SLOTS=threading.BoundedSemaphore(2)
 IMAGE_PREPARE_LOCK=threading.Lock()
 IMAGE_PREPARE_HISTORY={}
-from pet_activity import report as pet_report
+from pet_activity import current as pet_current, report as pet_report, presentation as pet_presentation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -47,6 +48,8 @@ DEFAULT = {
     "nfc_i2c_bus": None, "nfc_auto_update": False,
     "challenge_enabled": False,
     "pet_draft_reactions": True,
+    "pet_personality": True,
+    "cutter_allowance_mm": 0,
     "printer_host": "192.168.50.2", "printer_port": 9100,
     "printer_mdns_name": "", "printer_interface": "",
     "printer_mac": "",  # empty = automatic printer selection
@@ -74,6 +77,20 @@ history = {}
 last_job_at = 0.0
 statistics = {"queued": 0, "printed": 0, "failed": 0}
 printing_now = False
+public_counts = {}
+pet_cache = (0.0, "idle")
+
+
+def pet_state(connection, paper_low):
+    global pet_cache
+    now = time.monotonic()
+    if now-pet_cache[0] >= 2:
+        pet_cache = (now, pet_current())
+    return pet_presentation(connection, pet_cache[1], printing=printing_now, paper_near_end=paper_low)
+
+
+def paper_allowance(conf, state):
+    return graphics.paper_allowance_mm(conf, 15 if printer_status.is_t88vi(state.get("model")) else 0)
 dns_jobs = queue.Queue(maxsize=64)
 printer = printer_status.Monitor()
 config_lock = threading.Lock()
@@ -89,6 +106,7 @@ SETTINGS_LIMITS = {
     "pass_max_prints": (1, 50),
     "pass_duration_minutes": (1, 1440),
     "printer_port": (1, 65535),
+    "cutter_allowance_mm": (0, 50),
 }
 IMAGE_SETTINGS = ("max_images_per_receipt", "image_width_dots", "max_image_upload_mib",
                   "print_area_dots", "print_margin_left", "graphics_mode")
@@ -116,7 +134,7 @@ def validate_settings(conf):
     conf["logo_width"] = int(conf["logo_width"])
     if conf["logo_width"] not in (256, 384, 512):
         raise ValueError("Logo width must be 256, 384 or 512 dots")
-    for toggle in ("cut", "dry_run", "logo_enabled", "challenge_enabled", "pet_draft_reactions", "confirm_print"):
+    for toggle in ("cut", "dry_run", "logo_enabled", "challenge_enabled", "pet_draft_reactions", "pet_personality", "confirm_print"):
         if type(conf[toggle]) is not bool:
             raise ValueError("Invalid " + toggle)
     mac = conf["printer_mac"]
@@ -257,7 +275,7 @@ def raster_image_block(png_b64, max_width=384, mode="legacy", align="center"):
     return graphics.encode(graphics.decode_png(png_b64, max_width), mode, align)
 
 
-def make_custom_receipt(payload, conf):
+def make_custom_receipt(payload, conf, *, with_length=False):
     """Render once before queue acceptance and account for aggregate paper and heat."""
     title = clean_line(payload.get("title", "CUSTOM RECEIPT"), 48)
     subtitle = clean_line(payload.get("subtitle", ""), 64)
@@ -276,7 +294,7 @@ def make_custom_receipt(payload, conf):
         if height > receipt_layout.MAX_HEIGHT or area > receipt_layout.MAX_IMAGE_DOTS or black > receipt_layout.MAX_BLACK_DOTS:
             raise ValueError("Receipt exceeds the paper or graphics limit")
     result.extend(("-"*32+"\n"+footer+"\n").encode("ascii"))
-    return bytes(result)
+    return (bytes(result), height) if with_length else bytes(result)
 
 def custom_receipt_text(payload):
     """Human-readable audit preview; image binary is in payload lines, not text."""
@@ -688,7 +706,7 @@ def public_config(conf):
     keys = ("station_name", "subtitle", "footer", "printer_host", "printer_port",
             "printer_mdns_name", "printer_interface", "printer_mac",
             "dry_run", "cut", "feed_mm", "logo_enabled", "logo_width",
-            "default_amount", "currency", "challenge_enabled", "pet_draft_reactions",
+            "default_amount", "currency", "challenge_enabled", "pet_draft_reactions", "pet_personality", "cutter_allowance_mm",
             "max_jobs_per_hour_per_ip", "global_min_interval_seconds",
             "max_images_per_receipt", "image_width_dots", "max_image_upload_mib",
             "cut_mode", "graphics_mode", "print_area_dots", "print_margin_left",
@@ -709,8 +727,13 @@ def worker():
                 raise printer_status.PrinterError(status["connection"])
             confirmed = send_printer(raw, print_conf)
             pet_report("printed")
-            receipt_store.complete(job_id, True, confirmed=confirmed)
+            category = None if print_conf["dry_run"] else print_conf.get("stats_category")
+            paper_mm = print_conf.get("paper_mm", 0)
+            receipt_store.complete(job_id, True, confirmed=confirmed, category=category, paper_mm=paper_mm)
             with lock:
+                if category:
+                    copies, paper = public_counts.get(category, (0, 0))
+                    public_counts[category] = (copies+1, paper+paper_mm)
                 statistics["printed"] += 1
         except Exception as exc:
             pet_report("error")
@@ -798,10 +821,12 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/fines", "/custom", "/studio", "/history", "/settings"):
             pet_report("web")
             self.reply(200, (ROOT / "index.html").read_text(encoding="utf-8"), "text/html")
-        elif path in ("/creative.js", "/studio.js", "/crop.js", "/vendor/konva-10.13.0.min.js",
+        elif path in ("/creative.js", "/studio.js", "/playground.js", "/crop.js", "/vendor/konva-10.13.0.min.js",
                       "/vendor/sortable-1.15.7.min.js"):
             self.reply(200, (ROOT / path[1:]).read_text(encoding="utf-8"), "application/javascript",
                        cache="public, max-age=31536000, immutable" if path.startswith("/vendor/") else "no-cache")
+        elif path == "/assets/stickers.json":
+            self.reply(200, studio_layout.playground_art.STICKERS, cache="no-cache")
         elif path == "/editors.css":
             self.reply(200, (ROOT / "editors.css").read_text(encoding="utf-8"), "text/css", cache="no-cache")
         elif path == "/api/logo":
@@ -851,16 +876,24 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/status":
             with lock:
                 stats = dict(statistics)
+                totals = dict(public_counts)
             state = printer_snapshot(self.conf)
             connection = state["connection"]
             if printing_now and connection not in printer_status.CONDITIONS:
                 connection = "busy"
+            pet_mode, pet_message = pet_state(connection, state.get("paper_near_end")) if self.conf["pet_personality"] else ("", "")
             self.reply(200, {"station": self.conf["station_name"], "queue": jobs.qsize(),
                              "printer_dhcp_ip": state.get("ip"),
                              "printer_state": connection,
                              "paper_near_end": state.get("paper_near_end"),
                              "recovered_at": state.get("recovered_at"),
                              "dry_run": self.conf["dry_run"], "stats": stats,
+                             "counts": {"successful": sum(row[0] for row in totals.values()),
+                                        "memes": totals.get("meme", (0,0))[0], "receipts": totals.get("receipt", (0,0))[0],
+                                        "awoo": totals.get("awoo", (0,0))[0], "estimated_paper_mm": sum(row[1] for row in totals.values())},
+                             "paper_allowance": paper_allowance(self.conf, state), "pet_personality": self.conf["pet_personality"],
+                             "pet_state": pet_mode, "pet_message": pet_message,
+                             "admin_print": self.admin_transport() and admin_allowed(self),
                              "printing": printing_now,
                              "printer_recovery_required": printer_recovery_required(),
                              "nfc_url": guest_access.guest_url(self.conf) if self.conf.get("nfc_url") else self.conf["public_base_url"],
@@ -989,6 +1022,8 @@ class Handler(BaseHTTPRequestHandler):
                     _, width = receipt_layout.dimensions(self.conf)
                     if options.get("fit") != "maximum" and options.get("full_width") is not True:
                         width = min(width, self.conf["image_width_dots"])
+                    if self.conf["pet_personality"]:
+                        pet_report("receiving")
                     image = prepare_receipt_image(self.rfile.read(size), brightness=brightness, width=width,
                                                   options=options, mode=self.conf["graphics_mode"])
                 finally:
@@ -1005,7 +1040,7 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "0"))
             path = urlsplit(self.path).path
             limit = 4 * 1024 * 1024 if path in ("/api/custom", "/api/studio", "/api/studio/preview",
-                                               "/api/studio/convert") else 2_500_000 if path == "/api/logo" else 8192
+                                               "/api/studio/convert", "/api/qr/calibration") else 2_500_000 if path == "/api/logo" else 8192
             if not 0 < size <= limit:
                 return self.reply(413, {"error": "Invalid request size"})
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
@@ -1156,7 +1191,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.require_secure_admin(): return
                 if not admin_allowed(self):
                     return self.reply(403, {"error": "Admin token required"})
-                if payload:
+                if payload and ("chart" not in payload or set(payload)-{"chart", "format", "payload", "modules", "ecc", "aztec_ecc", "image"}):
                     return self.reply(400, {"error": "QR calibration takes no print options"})
             # Internal NFC mailbox bridge: only localhost callers presenting
             # the exact provisioned secret bypass the visitor challenge.
@@ -1185,24 +1220,32 @@ class Handler(BaseHTTPRequestHandler):
             if state["connection"] in printer_status.CONDITIONS:
                 raise printer_status.PrinterError(state["connection"])
             conf = self.conf.copy()
+            privileged = nfc_owner or (self.admin_transport() and admin_allowed(self))
+            copies = receipt_layout.integer(payload, "copies", 1, 1, 10 if privileged else 3)
+            if calibration:
+                copies = 1
             studio = path == "/api/studio" or calibration
+            paper_dots = 0
             kind = "custom" if path == "/api/custom" or studio else "fine"
             if kind == "custom":
                 if not IMAGE_PREPARE_SLOTS.acquire(blocking=False):
                     return self.reply(429, {"error": "Receipt renderer busy. Try again shortly."})
                 try:
+                    if self.conf["pet_personality"]:
+                        pet_report("processing")
                     if studio:
-                        document = studio_layout.qr_calibration(conf) if calibration else payload.get("design")
+                        document = calibration_chart.make_chart(payload, conf) if calibration else payload.get("design")
                         design, bitmap = studio_layout.compose(document, conf)
                         raw = studio_layout.encode(bitmap, conf["graphics_mode"])
                         conf["studio_print_dots"] = bitmap.height
+                        paper_dots = bitmap.height
                         receipt = {"design_mode": "studio", "design": design}
                         if calibration:
-                            receipt["calibration"] = "qr"
+                            receipt["calibration"] = "qr" if not payload else payload["chart"]
                         conf["logo_enabled"] = False  # Artwork explicitly positions its own logo.
                     else:
                         receipt = validate_custom(payload, conf, decode_images=False)
-                        raw = make_custom_receipt(receipt, conf)
+                        raw, paper_dots = make_custom_receipt(receipt, conf, with_length=True)
                 except ImportError:
                     return self.reply(503, {"error": "Barcode rendering dependency unavailable"})
                 except (OSError, ValueError) as exc:
@@ -1247,16 +1290,32 @@ class Handler(BaseHTTPRequestHandler):
                 ("feed_mm", "cut", "dry_run", "logo_enabled", "graphics_mode", "cut_mode", "print_area_dots", "print_margin_left")}
             global last_job_at
             ip = "nfc-owner" if nfc_owner else request_identity(self)
+            conf["stats_category"] = ("calibration" if calibration else "meme" if studio else "receipt" if kind == "custom"
+                                      else "custom_fine" if receipt.get("custom_fine") else "awoo")
+            allowance = sum(paper_allowance(conf, state).values())
+            logo = ROOT / "header_logo.png"
+            if conf["logo_enabled"] and logo.is_file():
+                try:
+                    paper_dots += logo_bitmap(logo, min(receipt_layout.dimensions(conf)[1],conf["logo_width"])).height
+                except (OSError, ValueError):
+                    pass
+            conf["paper_mm"] = round(paper_dots*25.4/graphics.DPI)+allowance
+            batch = []
 
             def finalize(job_id, receipt):
-                nonlocal raw
+                job_conf = conf
                 if kind == "fine":
                     issued_at = dt.datetime.now().astimezone().isoformat(timespec="seconds")
-                    raw = make_ticket(name, message, conf, details, ticket_id=job_id, issued_at=issued_at)
+                    wire = make_ticket(name, message, conf, details, ticket_id=job_id, issued_at=issued_at)
                     receipt.update(ticket_number=f"{job_id:05d}", issued_at=issued_at,
-                                   rendered_text=raw.decode("ascii"))
-                if guest_code:
+                                   rendered_text=wire.decode("ascii"))
+                    job_conf = dict(conf, paper_mm=conf["paper_mm"] + round((wire.count(b"\n")+1)*30*25.4/graphics.DPI))
+                else:
+                    wire = raw
+                if guest_code and len(batch) == copies-1:
                     challenge.rotate_display_code(secret)
+                batch.append((job_id, wire, job_conf))
+                return kind == "fine"
 
             with lock:
                 now = time.monotonic()
@@ -1268,29 +1327,31 @@ class Handler(BaseHTTPRequestHandler):
                                                 "error": "Read the updated code on Print Pet"})
                 if not nfc_owner:
                     recent = [t for t in history.get(ip, []) if now - t < 3600]
-                    if len(recent) >= conf["max_jobs_per_hour_per_ip"]:
+                    if len(recent)+copies > conf["max_jobs_per_hour_per_ip"]:
                         return self.reply(429, {"error": "Hourly limit reached"})
                     if now - last_job_at < conf["global_min_interval_seconds"]:
                         return self.reply(429, {"error": "Printer cooldown. Try again shortly."})
                 if printer_recovery_required():
                     raise printer_status.PrinterError("recovery_required")
-                if jobs.qsize() >= conf["max_queue"] or jobs.full():
+                capacity = min(conf["max_queue"], jobs.maxsize or conf["max_queue"])
+                if jobs.qsize()+copies > capacity:
                     return self.reply(503, {"code": "queue_full", "error": "Printer queue full. Try again shortly."})
-                job_id = receipt_store.record(kind, receipt, source_ip=ip, user_agent=self.headers.get("User-Agent", ""),
-                                              token=pass_value if pass_value and not nfc_owner else None,
-                                              finalize=finalize if kind == "fine" or guest_code else None)
-                jobs.put_nowait((job_id, raw, conf))
+                ids = receipt_store.record_many(kind, receipt, copies, source_ip=ip, user_agent=self.headers.get("User-Agent", ""),
+                                                token=pass_value if pass_value and not nfc_owner else None, finalize=finalize)
+                for entry in batch:
+                    jobs.put_nowait(entry)
                 if not nfc_owner:
-                    history[ip] = recent + [now]
+                    history[ip] = recent + [now]*copies
                     last_job_at = now
-                statistics["queued"] += 1
+                statistics["queued"] += copies
             if not nfc_owner:
                 try:
-                    dns_jobs.put_nowait((job_id, ip))
+                    for job_id in ids:
+                        dns_jobs.put_nowait((job_id, ip))
                 except queue.Full:
                     pass  # Printing must not be delayed by DNS.
             pet_report("nfc_print" if nfc_owner else "web_print")
-            return self.reply(202, {"message": "Receipt queued!", "id": job_id, "queue": jobs.qsize(),
+            return self.reply(202, {"message": "Receipt queued!", "id": ids[0], "ids": ids, "queue": jobs.qsize(),
                                     "guest_code_used": guest_code})
         except print_pass.InvalidPass as exc:
             return self.reply(403, {"code": exc.code, "error": str(exc)})
@@ -1311,6 +1372,7 @@ def main():
         challenge.get_key(create=True)
         challenge.init_print_code()
     receipt_store.abandon_interrupted_jobs()
+    public_counts.update(receipt_store.public_totals())
     printer.data["last_print"] = receipt_store.last_print(confirmed=True)
     printer.data["last_sent"] = receipt_store.last_print()
     Handler.config_path = Path(args.config)

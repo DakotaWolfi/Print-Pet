@@ -150,3 +150,9 @@ def finish(conf):
     if mode == "paper_saving":
         return b"\x1dVB\0"
     return feed(dots) + (b"\x1dV\x01" if mode == "partial" else b"")
+
+
+def paper_allowance_mm(conf, default_cutter=0):
+    mode = conf.get("cut_mode") or ("partial" if conf["cut"] else "none")
+    return {"feed_mm": 0 if mode == "paper_saving" else round(float(conf["feed_mm"])),
+            "cutter_mm": 0 if mode == "none" else int(conf.get("cutter_allowance_mm") or default_cutter)}
