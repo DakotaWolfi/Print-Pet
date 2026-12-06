@@ -235,7 +235,7 @@ function studioPanel(){
   upload.type='file';upload.accept=$('#studio-upload').accept;upload.hidden=true;
   edit.onclick=()=>editStudioPhoto(null,item.id);
   replace.onclick=()=>upload.click();
-  upload.onchange=()=>{if(upload.files[0])editStudioPhoto(upload.files[0],item.id);upload.value=''};
+  upload.onchange=async()=>{const file=upload.files[0];try{if(file)await editStudioPhoto(file,item.id)}finally{upload.value=''}};
   actions.append(edit,replace,upload);properties.append(actions);
   field('Keep transparent regions','transparent',{type:'checkbox'});
  }else if(barcodeTypes.has(item.type)){
@@ -844,7 +844,7 @@ function editStudioPhoto(file,id){
  const resized=stored&&(stored.width!==item.w||stored.height!==item.h);
  const frame=item&&(file||item.image_fit||resized)?{w:item.w,h:item.h}:null;
  insertingPhoto=true;
- openImageEditor(row,file,result=>{
+ return openImageEditor(row,file,result=>{
   const photo={...photoFields(result),transparent:result.remove_white||(item?.transparent??Boolean(result.mask))};
   const key=studioPhotoKey(photo);
   if(id){
@@ -997,7 +997,7 @@ function initStudio(){
  for(const id of ['#studio-add-code','#studio-add-shape'])$(id).onchange=e=>{
   if(e.target.value)studioNew(e.target.value);e.target.value='';
  };
- for(const id of ['#studio-upload','#studio-camera'])$(id).onchange=e=>{if(e.target.files[0])editStudioPhoto(e.target.files[0]);e.target.value=''};
+ for(const id of ['#studio-upload','#studio-camera'])$(id).onchange=async e=>{const input=e.target,file=input.files[0];try{if(file)await editStudioPhoto(file)}finally{input.value=''}};
  $('#studio-clean').onclick=toggleStudioPreview;
  $('#studio-remove').onclick=removeStudio;
  $('#studio-duplicate').onclick=duplicateStudio;
