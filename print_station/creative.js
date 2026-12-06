@@ -232,11 +232,11 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
  if(!asset?.blob)return notice('Choose an image file to edit',true);
  let {blob:source,packed:packedSource}=asset;
  if(!source.size)return notice('The selected photo is empty or unavailable. Choose a locally saved photo.',true);
- const uploadLimit=Number(settings.max_image_upload_mib)*1024*1024;
- if(source.size>128*1024*1024)return notice('Photo exceeds the 128 MiB safety limit.',true);
+ if(source.size>256*1024*1024)return notice('Photo exceeds the 256 MiB intake safety limit.',true);
  // Materialize Android content-provider files before delayed preview requests.
  // A memory-backed Blob no longer depends on the gallery's temporary URI.
  if(replacement){
+  notice('The wolf is preparing your photo…');
   try{
    const bytes=await new Promise((resolve,reject)=>{
     const reader=new FileReader();
@@ -249,32 +249,6 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
    source=new Blob([bytes],{type:source.type||'application/octet-stream'});
   }catch(error){return notice('Photo read failed: '+(error.name||'Error')+' — '+error.message,true)}
  }
- // Oversized compressed files are reduced locally, keeping the station's bounded upload API.
- if(source.size>uploadLimit){
-  let bitmap;
-  try{
-   bitmap=await createImageBitmap(source,{imageOrientation:'from-image'});
-   const scale=Math.min(1,4096/Math.max(bitmap.width,bitmap.height));
-   const canvas=document.createElement('canvas');
-   canvas.width=Math.max(1,Math.round(bitmap.width*scale));
-   canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-   const ctx=canvas.getContext('2d');
-   ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
-   bitmap.close();bitmap=null;
-   for(let attempt=0;attempt<8;attempt++){
-    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',0.88));
-    if(blob&&blob.size<=uploadLimit){source=blob;break}
-    const smaller=document.createElement('canvas');
-    smaller.width=Math.max(1,Math.floor(canvas.width*.7));
-    smaller.height=Math.max(1,Math.floor(canvas.height*.7));
-    smaller.getContext('2d').drawImage(canvas,0,0,smaller.width,smaller.height);
-    canvas.width=smaller.width;canvas.height=smaller.height;
-    canvas.getContext('2d').drawImage(smaller,0,0);
-   }
-   if(source.size>uploadLimit)throw Error('Could not reduce photo to the station upload budget');
-  }catch(error){return notice('Large photo preparation failed: '+error.message,true)}
-  finally{if(bitmap)bitmap.close()}
- }
  const options={...imageDefaults};
  if(!replacement&&row.source)Object.assign(options,row.imageOptions);
  else if(!replacement&&row.image)Object.assign(options,{
@@ -285,7 +259,7 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
  if(replacement&&frame)Object.assign(options,{dither:row.dither||options.dither,threshold:row.dither_threshold??128,remove_white:row.remove_white===true,
   white_tolerance:row.white_tolerance??0,full_width:true});
  if(frame&&!options.placement)options.placement=row.image_fit||'contain';
- const current={row,source,packedSource,studio,frame,options,original:{...options},past:[],future:[],version:0,onApply,finished:null,inFlight:false};
+ const current={row,source,packedSource,studio,frame,options,original:{...options},past:[],future:[],version:0,onApply,finished:null,inFlight:false,needsNormalization:Boolean(replacement),normalizing:false};
  editing=current;
  $('#thermal-preview').hidden=true;
  $('#thermal-preview').removeAttribute('src');
@@ -298,6 +272,10 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
  // keeps the phone from allocating a full-size bitmap and gives us the same
  // EXIF orientation as the printable raster even on the HTTP guest page.
  current.proxy=!packedSource;
+ if(current.needsNormalization){
+  await normalizeCurrentPhoto(current);
+  return;
+ }
  if(packedSource){
   try{
    const url=URL.createObjectURL(source);
@@ -314,6 +292,43 @@ async function openImageEditor(row,replacement,onApply,{studio=false,frame=null}
   }
  }
  scheduleImagePreview();
+}
+
+async function normalizeCurrentPhoto(current){
+ if(editing!==current||current.normalizing||!current.needsNormalization)return;
+ current.normalizing=true;
+ const controller=new AbortController();
+ current.controller=controller;
+ const timeout=setTimeout(()=>controller.abort(),240000);
+ $('#apply-image').disabled=true;
+ $('#image-retry').hidden=true;
+ $('#crop-hint').textContent='The wolf is preparing your photo…';
+ $('#image-preview-status').textContent='Preparing your photo for thermal printing…';
+ try{
+  const response=await fetch('/api/image/normalize',{method:'POST',
+   headers:{'Content-Type':'application/octet-stream'},body:current.source,signal:controller.signal});
+  if(!response.ok)await responseData(response);
+  const normalized=await response.blob();
+  if(editing!==current)return;
+  if(!normalized.size||normalized.size>Number(settings.max_image_upload_mib)*1024*1024)throw Error('Invalid prepared photo');
+  current.source=normalized;
+  current.needsNormalization=false;
+  current.preparationNote=Number(response.headers.get('X-FMI-Source-Pixels'))>1000000?
+   (response.headers.get('X-FMI-Photo-Scaled')==='1'?'Photo optimized for thermal printing. You can still crop and zoom.':'Photo ready for thermal printing.'): '';
+  notice('');
+  scheduleImagePreview();
+ }catch(error){
+  if(editing!==current)return;
+  const message=error.name==='AbortError'?'Photo preparation timed out. Retry on the station network.':error.message;
+  $('#crop-hint').textContent=message;
+  $('#image-preview-status').textContent=message;
+  $('#apply-image').disabled=true;
+  $('#image-retry').hidden=false;
+  notice(message,true);
+ }finally{
+  clearTimeout(timeout);
+  current.normalizing=false;
+ }
 }
 
 function updateImageFields() {
@@ -379,6 +394,7 @@ function scheduleImagePreview() {
  const current=editing;
  current.version++;
  current.finished=null;
+ if(current.needsNormalization)return;
  $('#apply-image').disabled=false;
  $('#image-preview-status').textContent='Updating thermal preview…';
  $('#image-retry').hidden=true;
@@ -388,7 +404,7 @@ function scheduleImagePreview() {
 }
 
 async function requestThermalImage(current){
- if(editing!==current||current.inFlight)return;
+ if(editing!==current||current.inFlight||current.needsNormalization)return;
  const version=current.version,options={...imageProcessingOptions(current),alpha:true,studio:current.studio,packed_source:Boolean(current.packedSource),
   source_proxy:Boolean(current.proxy)};
  const controller=new AbortController();
@@ -402,7 +418,7 @@ async function requestThermalImage(current){
   if(editing!==current)return;
   if(data.source_preview&&current.proxy){
    const proxy=await decodedImage('data:image/jpeg;base64,'+data.source_preview);
-   if(editing===current&&current.proxy){current.proxy=false;cropEditor.setSource(proxy);$('#crop-hint').textContent='Drag the box or its corners to crop.'}
+   if(editing===current&&current.proxy){current.proxy=false;cropEditor.setSource(proxy);$('#crop-hint').textContent=(current.preparationNote?current.preparationNote+' ':'')+'Drag the box or its corners to crop.'}
   }
   if(version!==current.version)return;
   if(!data.image||!data.preview||data.image.length>131072)throw Error('Missing thermal preview');
@@ -462,6 +478,7 @@ function sizePhotoPreview(width=editing?.finished?.width,height=editing?.finishe
 }
 
 function applyCurrentImage(){
+ if(!editing||editing.needsNormalization)return;
  const {row,source,packedSource,options,finished,onApply}=editing;
  if(!finished){
   editing.apply=true;
@@ -512,7 +529,7 @@ function initImageEditor() {
  $('#image-undo').onclick=()=>imageHistory('past','future');
  $('#image-redo').onclick=()=>imageHistory('future','past');
  $('#image-reset').onclick=()=>{cropEditor.ratio='free';$('#crop-ratio').value='free';changeImage(editing.original)};
- $('#image-retry').onclick=scheduleImagePreview;
+ $('#image-retry').onclick=()=>editing?.needsNormalization?normalizeCurrentPhoto(editing):scheduleImagePreview();
  $('#cancel-image').onclick=()=>dialog.close();
  $('#apply-image').onclick=applyCurrentImage;
  dialog.onclose=()=>{
