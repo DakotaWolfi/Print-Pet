@@ -3,6 +3,7 @@ import base64
 import io
 import re
 import struct
+import unicodedata
 from pathlib import Path
 import sys
 
@@ -47,8 +48,16 @@ def boolean(values, key):
     return val
 
 
+# Epson ESC t 2: PC850 multilingual, including German and French accents.
+NATIVE_CODEPAGE = b"\x1bt\x02"
+
+def native_text(text, limit):
+    text = unicodedata.normalize("NFC", str(text))
+    return "".join(c if c.isprintable() else "?" for c in text)[:limit]
+
 def ascii_text(text, limit):
-    return "".join(c if 32 <= ord(c) < 127 else "?" for c in text)[:limit]
+    # Historical helper name retained for callers; one byte per printer glyph.
+    return native_text(text, limit).encode("cp850", errors="replace").decode("cp850")
 
 
 def area(left, width):
@@ -151,7 +160,7 @@ def encode_text(item, width):
     height = rows * max(item["spacing"], size * 24)
     default = (size == 1 and item["spacing"] == 30 and item["rotation"] == "normal"
                and item["align"] == "left" and not any(item[key] for key in ("bold", "underline", "inverse")))
-    raw = text.encode("ascii") + b"\n"
+    raw = text.encode("cp850", errors="replace") + b"\n"
     if item["rotation"] == "90":
         cols = max(1, width // (24 * size))
         height = max(1, (len(text) + cols - 1) // cols) * max(item["spacing"], size * 24)
