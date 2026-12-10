@@ -247,9 +247,7 @@ def allowed(addr, conf):
 def make_ticket(name, message, conf, details=None, ticket_id=None, issued_at=None):
     """Detailed, left-photo-style AWOO fine with real ticket number and local time."""
     def safe(value, limit=100):
-        return "".join(
-            c if 32 <= ord(c) < 127 else " " for c in str(value)
-        )[:limit]
+        return receipt_layout.native_text(value, limit)
     details = details or {}
     stamp = issued_at or dt.datetime.now().astimezone()
     if isinstance(stamp, str):
@@ -284,7 +282,7 @@ def make_ticket(name, message, conf, details=None, ticket_id=None, issued_at=Non
         lines.extend(["", f"FINE: {amount}", f"Status: {status}", ""])
     lines.extend([divider, safe(conf.get("footer", ""), 160),
                   "NO LEGAL FORCE - JUST FURRY NONSENSE", ""])
-    return "\n".join(lines).encode("ascii")
+    return "\n".join(lines).encode("cp850", errors="replace")
 
 
 guard_raster_pixels = graphics.guard_raster_pixels
@@ -299,7 +297,7 @@ def make_custom_receipt(payload, conf, *, with_length=False):
     title = clean_line(payload.get("title", "CUSTOM RECEIPT"), 48)
     subtitle = clean_line(payload.get("subtitle", ""), 64)
     footer = clean_line(payload.get("footer", conf["footer"]), 100)
-    result = bytearray((title + "\n" + (subtitle+"\n" if subtitle else "") + "-"*32+"\n").encode("ascii"))
+    result = bytearray((title + "\n" + (subtitle+"\n" if subtitle else "") + "-"*32+"\n").encode("cp850", errors="replace"))
     left, width = receipt_layout.dimensions(conf)
     height, area, black = 360, 0, 0  # includes title, footer and default line wrapping
     for entry in payload.get("lines", []):
@@ -312,7 +310,7 @@ def make_custom_receipt(payload, conf, *, with_length=False):
         black += ink
         if height > receipt_layout.MAX_HEIGHT or area > receipt_layout.MAX_IMAGE_DOTS or black > receipt_layout.MAX_BLACK_DOTS:
             raise ValueError("Receipt exceeds the paper or graphics limit")
-    result.extend(("-"*32+"\n"+footer+"\n").encode("ascii"))
+    result.extend(("-"*32+"\n"+footer+"\n").encode("cp850", errors="replace"))
     return (bytes(result), height) if with_length else bytes(result)
 
 def custom_receipt_text(payload):
@@ -332,7 +330,7 @@ def custom_receipt_text(payload):
     return "\n".join(lines+["-"*32,payload.get("footer","")])
 
 def clean_line(value, limit):
-    return "".join(c if 32 <= ord(c) < 127 else "?" for c in str(value))[:limit]
+    return receipt_layout.native_text(value, limit)
 
 def validate_custom(payload, conf, *, decode_images=True):
     title = str(payload.get("title", "")).strip()
@@ -613,7 +611,7 @@ def send_printer(data, conf):
     with print_wire():
         if printer_recovery_required():
             raise printer_status.PrinterError("recovery_required")
-        raw = b"\x1b@\x1dP" + bytes([graphics.DPI, graphics.DPI])
+        raw = b"\x1b@\x1dP" + bytes([graphics.DPI, graphics.DPI]) + receipt_layout.NATIVE_CODEPAGE
         left, width = receipt_layout.dimensions(conf)
         if (left, width) != (0, graphics.HEAD_WIDTH):
             raw += receipt_layout.area(left, width)
