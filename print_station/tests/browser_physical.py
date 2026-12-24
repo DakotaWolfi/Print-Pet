@@ -208,7 +208,7 @@ def administrator(browser, https, directory):
     leds.get_by_label("Ready effect").select_option("aurora")
     expect(leds.get_by_label("Ready colour")).to_be_disabled()
     leds.get_by_label("Printing colour").fill("#ff8800")
-    leds.get_by_label("Brightness").fill("40")
+    leds.get_by_label("LED brightness").fill("40")
     expect(page.locator("#led-brightness")).to_have_text("40%")
     leds.get_by_role("button",name="Try Printing",exact=True).click()
     expect(page.locator("#flash")).to_contain_text("Showing for")
