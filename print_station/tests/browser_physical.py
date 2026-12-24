@@ -1,4 +1,5 @@
 """File chooser, artwork recovery, mobile editing and admin recovery integration."""
+import json
 import os
 from pathlib import Path
 import queue
@@ -201,6 +202,23 @@ def administrator(browser, https, directory):
     page.locator("#token").fill("print-pet-test")
     page.get_by_role("button",name="Unlock / remember this browser").click()
     expect(page.get_by_role("heading",name="Printer diagnostics")).to_be_visible()
+    leds=page.locator("#led-card")
+    expect(leds).to_be_visible()
+    expect(leds.locator(".led-row")).to_have_count(len(app.led_strip.MODES))
+    leds.get_by_label("Ready effect").select_option("aurora")
+    expect(leds.get_by_label("Ready colour")).to_be_disabled()
+    leds.get_by_label("Printing colour").fill("#ff8800")
+    leds.get_by_label("Brightness").fill("40")
+    expect(page.locator("#led-brightness")).to_have_text("40%")
+    leds.get_by_role("button",name="Try Printing",exact=True).click()
+    expect(page.locator("#flash")).to_contain_text("Showing for")
+    assert app.led_strip.read_preview()["colour"]=="#ff8800"
+    leds.get_by_role("button",name="Save LED settings").click()
+    expect(page.locator("#flash")).to_contain_text("LED settings saved")
+    saved=json.loads((directory/"config.json").read_text())["leds"]
+    assert saved["brightness"]==.4 and saved["states"]["idle"]["effect"]=="aurora",saved
+    leds.scroll_into_view_if_needed()
+    capture(page,"physical-leds.png")
     page.locator("#queue-panel summary").click()
     page.get_by_role("button",name="Pause dispatch").click()
     expect(page.get_by_role("button",name="Resume dispatch")).to_be_visible()
@@ -246,6 +264,8 @@ def main():
         conf=dict(app.DEFAULT,dry_run=True,admin_token="print-pet-test",global_min_interval_seconds=0,max_images_per_receipt=8)
         with patch.object(receipt_store,"DB", directory/"receipts.sqlite3"),patch.object(app,"jobs",queue.Queue(8)), \
              patch.object(app,"PRINTER_RECOVERY_PATH",directory/"recover"), \
+             patch.object(app.Handler,"config_path",directory/"config.json"), \
+             patch.object(app.led_strip,"PREVIEW",directory/"led_preview.json"), \
              patch.object(app.station_services,"POLICY",directory/"no-restart-rule"):
             guest=server_at(conf)
             admin=server_at(conf,tls=tls)

@@ -128,7 +128,63 @@ async function requestServiceRestart(target){
  }
  await waitForService(record);
 }
+let ledPanel=null;
+function ledLabels(){
+ const form=$('#led-form').elements;
+ $('#led-brightness').textContent=form.brightness.value+'%';
+ $('#led-speed').textContent=form.speed.value/100+'×';
+}
+function ledRow(mode,look){
+ const row=document.createElement('div');row.className='led-row';row.dataset.mode=mode;
+ const name=document.createElement('span');name.textContent=ledPanel.states[mode];
+ const effect=document.createElement('select');effect.setAttribute('aria-label',name.textContent+' effect');
+ for(const [value,info] of Object.entries(ledPanel.effects))effect.add(new Option(info.label,value));
+ effect.value=look.effect;
+ const colour=document.createElement('input');colour.type='color';colour.value=look.colour;
+ colour.setAttribute('aria-label',name.textContent+' colour');
+ const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Try';
+ button.setAttribute('aria-label','Try '+name.textContent);
+ const update=()=>{colour.disabled=!ledPanel.effects[effect.value].colour};
+ effect.onchange=update;update();
+ button.onclick=async()=>{
+  try{notice((await api('/api/leds','POST',{preview:{effect:effect.value,colour:colour.value}})).message)}
+  catch(error){notice(error.message,true)}
+ };
+ row.append(name,effect,colour,button);
+ return row;
+}
+function drawLedStates(looks){
+ $('#led-states').replaceChildren(...Object.keys(ledPanel.states).map(mode=>ledRow(mode,looks[mode])));
+}
+function showLeds(data){
+ ledPanel=data;
+ const form=$('#led-form').elements,current=data.settings;
+ form.enabled.checked=current.enabled;form.reverse.checked=current.reverse;
+ form.brightness.value=Math.round(current.brightness*100);form.speed.value=Math.round(current.speed*100);
+ form.max_milliamps.value=current.max_milliamps;
+ ledLabels();drawLedStates(current.states);
+ $('#led-state').textContent=!data.installed?'The LED controller is not enabled on this Pi. Run install_leds.sh.':
+  data.smooth?'Changes show on the strip about a second after saving.':
+  'Effects stop moving after 20 seconds until install_leds.sh has been run again.';
+ $('#led-card').hidden=false;
+}
+async function refreshLeds(){
+ try{showLeds(await api('/api/leds'))}catch(error){notice(error.message,true)}
+}
+async function saveLeds(event){
+ event.preventDefault();
+ const form=$('#led-form').elements,states={};
+ for(const row of $all('.led-row'))states[row.dataset.mode]={effect:row.querySelector('select').value,colour:row.querySelector('input').value};
+ try{
+  showLeds(await api('/api/leds','POST',{settings:{enabled:form.enabled.checked,reverse:form.reverse.checked,
+   brightness:form.brightness.value/100,speed:form.speed.value/100,max_milliamps:Number(form.max_milliamps.value),states}}));
+  notice('LED settings saved');
+ }catch(error){notice(error.message,true)}
+}
 function initStationAdmin(){
+ $('#led-form').onsubmit=saveLeds;
+ $('#led-form').oninput=ledLabels;
+ $('#led-defaults').onclick=()=>{drawLedStates(ledPanel.defaults);notice('Default effects loaded. Save to keep them.')};
  $('#queue-panel').ontoggle=()=>{if($('#queue-panel').open)void refreshQueue()};
  $('#queue-refresh').onclick=refreshQueue;
  $('#queue-pause').onclick=()=>queueAction(queuePaused?'resume':'pause');

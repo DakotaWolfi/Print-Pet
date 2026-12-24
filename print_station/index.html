@@ -42,6 +42,8 @@ dialog::backdrop{background:#050a12ce}
 #image-editor .editor-actions{position:sticky;bottom:0;background:var(--card);padding:8px 0;margin-bottom:0}
 #image-options input[type=range]{padding:0;margin:4px 0;min-height:24px}
 #printer-details dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
+.led-row{display:grid;grid-template-columns:minmax(90px,1fr) minmax(110px,1.3fr) 48px auto;gap:8px;align-items:center;border-top:1px solid var(--line);padding:7px 0}
+.led-row input[type=color]{height:40px;padding:3px}.led-row input:disabled{opacity:.25}#led-form input[type=range]{padding:0}
 dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);padding:10px 0}
 @media(max-width:760px){main{padding:12px}.grid,.two,.line-editor .two{grid-template-columns:1fr}h1{font-size:21px}}
 </style><link rel="stylesheet" href="/editors.css"></head><body><main>
@@ -211,7 +213,16 @@ dd{margin:0;overflow-wrap:anywhere}.pass-item{border-top:1px solid var(--line);p
 <button id="refresh-passes" class="secondary" type="button">Refresh passes</button>
 <p id="owner-pass" class="big" style="overflow-wrap:anywhere"></p><a id="owner-pass-link" hidden>Open shareable guest link</a>
 <img id="owner-pass-qr" alt="Temporary print pass QR code" hidden style="display:block;max-width:180px;background:white">
-<div id="pass-list"></div></section><section class="card" id="printer-details" hidden><h2>Printer diagnostics</h2>
+<div id="pass-list"></div></section><section class="card" id="led-card" hidden><h2>LED strip</h2>
+<p id="led-state" class="small" role="status"></p>
+<form id="led-form"><label class="check"><input name="enabled" type="checkbox">Strip on</label>
+<div class="field-grid"><label>Brightness <span id="led-brightness"></span><input name="brightness" type="range" min="1" max="100" step="1"></label>
+<label>Speed <span id="led-speed"></span><input name="speed" type="range" min="25" max="300" step="25"></label>
+<label>Power limit (mA)<input name="max_milliamps" type="number" min="100" max="1500" step="50" required></label></div>
+<p class="small">The strip shares the Pi's power supply. If the Pi restarts when the LEDs get bright, lower the power limit.</p>
+<label class="check"><input name="reverse" type="checkbox">Reverse direction</label>
+<h3>Effects</h3><div id="led-states"></div>
+<div class="controls"><button type="submit">Save LED settings</button><button type="button" class="secondary" id="led-defaults">Default effects</button></div></form></section><section class="card" id="printer-details" hidden><h2>Printer diagnostics</h2>
 <dl id="diagnostics-list"></dl><div class="controls"><button class="secondary" id="refresh-diagnostics" type="button">Refresh diagnostics</button>
 </div><details id="calibration-centre"><summary>Calibration centre</summary>
 <label>Calibration chart<select id="cal-chart"><option value="qr">Standard QR strip (2–6 dots)</option><option value="barcode">Custom barcode strip</option><option value="image">Image dithering</option><option value="thermal">Thermal response</option><option value="ruler">Physical ruler</option></select></label>
@@ -560,6 +571,7 @@ async function unlockSettings(silent=false){
    $('#issue-pass-duration').value=settings.pass_duration_minutes??10;
    $('#issue-pass-time-limit').checked=true;updatePassTimeLimit();
    $('#pass-panel').hidden=false;
+   void refreshLeds();
    drawFine();drawCustomFine();drawCustom();
    refreshDiagnostics();refreshPasses();refresh();
    if(!silent)notice('Settings unlocked; browser remembered for 30 days');
@@ -574,7 +586,7 @@ $('#admin-logout').onclick=async()=>{
    await api('/api/admin/logout','POST',{});
    $('#token').value='';$('#settings-form').hidden=true;
    lockHistory();
-   $('#printer-details').hidden=true;$('#pass-panel').hidden=true;
+   $('#printer-details').hidden=true;$('#pass-panel').hidden=true;$('#led-card').hidden=true;
    $('#diagnostics-list').replaceChildren();$('#pass-list').replaceChildren();
    $('#printer-discovery-result').textContent='Waiting for printer diagnostics…';
    $('#owner-pass').textContent='';

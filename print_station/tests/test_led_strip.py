@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -30,10 +31,10 @@ class EncodingTests(unittest.TestCase):
 
 
 class PowerTests(unittest.TestCase):
-    def test_budget_holds_for_every_mode_at_full_brightness(self):
-        for mode in led_strip.MODES:
-            for step in range(20):
-                pixels = led_strip.render(mode, step * .17, 76)
+    def test_budget_holds_for_every_effect_at_full_brightness(self):
+        for effect in led_strip.EFFECTS:
+            for step in range(40):
+                pixels = led_strip.render(effect, "#ffffff", step * .17, 76)
                 self.assertEqual(len(pixels), 76)
                 self.assertTrue(all(0 <= channel <= 255 for pixel in pixels for channel in pixel))
                 self.assertLessEqual(led_strip.milliamps(led_strip.limit(pixels, 1, 500)), 500)
@@ -43,15 +44,34 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(led_strip.limit([(255, 255, 255)] * 300, 1, 100), [led_strip.OFF] * 300)
 
 
+class EffectTests(unittest.TestCase):
+    def test_effects_move_and_use_the_chosen_colour(self):
+        for effect in led_strip.EFFECTS:
+            for count in (1, 5, 76):
+                frames = [led_strip.render(effect, "#0000ff", step / 20, count) for step in range(200)]
+                with self.subTest(effect=effect, count=count):
+                    if effect in led_strip.SHADES:
+                        self.assertTrue(all(pixel[:2] == (0, 0) for frame in frames for pixel in frame))
+                    if count == 76:
+                        moving = any(frame != frames[0] for frame in frames)
+                        self.assertEqual(moving, effect not in ("steady", "off"))
+                        self.assertEqual(any(map(any, frames[100])), effect != "off")
+
+
 class SettingsTests(unittest.TestCase):
     def test_defaults_are_off_with_76_leds_and_station_accepts_them(self):
         options = led_strip.settings(app.DEFAULT)
-        self.assertEqual(options, led_strip.DEFAULTS)
+        self.assertEqual({**options, "states": {}}, led_strip.DEFAULTS)
+        self.assertEqual(set(options["states"]), set(led_strip.MODES))
         self.assertEqual((options["enabled"], options["count"]), (False, 76))
 
     def test_invalid_values(self):
         for bad in ({"count": 0}, {"count": True}, {"count": "76"}, {"brightness": 1.1}, {"brightness": True},
-                    {"max_milliamps": 5}, {"order": "RGBW"}, {"order": 3}, {"enabled": 1}, {"pin": 19}, []):
+                    {"max_milliamps": 5}, {"order": "RGBW"}, {"order": 3}, {"enabled": 1}, {"pin": 19}, [],
+                    {"speed": 0}, {"speed": True}, {"states": []}, {"states": {"party": {}}}, {"states": {"idle": "run"}},
+                    {"states": {"idle": {"effect": "party", "colour": "#ffffff"}}},
+                    {"states": {"idle": {"effect": "run", "colour": "red"}}},
+                    {"states": {"idle": {"effect": [], "colour": "#ffffff"}}}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 led_strip.settings({"leds": bad})
 
@@ -74,12 +94,50 @@ class ModeTests(unittest.TestCase):
         import pet_activity
         self.assertLessEqual(pet_activity.ALLOWED, set(led_strip.MODES))
 
+    def monitor(self, leds):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(led_strip, "PREVIEW", folder / "private" / "preview.json"))
+        self.enterContext(patch.object(led_strip.urllib.request, "urlopen", side_effect=OSError))
+        self.config = folder / "config.json"
+        self.config.write_text(json.dumps({"leds": leds}))
+        return led_strip.Monitor(self.config, threading.Event())
+
+    def save(self, text):
+        old = self.config.stat().st_mtime_ns
+        self.config.write_text(text)
+        os.utime(self.config, ns=(old + 10**9, old + 10**9))
+
     def test_unreachable_station_is_offline(self):
-        monitor = led_strip.Monitor(8767, threading.Event())
+        monitor = self.monitor({"enabled": True})
         monitor.mode = "idle"
-        with patch.object(led_strip.urllib.request, "urlopen", side_effect=OSError):
+        monitor.poll()
+        self.assertEqual(monitor.scene()[0], "offline")
+
+    def test_saved_settings_apply_without_restart_and_broken_ones_are_ignored(self):
+        monitor = self.monitor({"enabled": True})
+        self.save(json.dumps({"leds": {"enabled": True, "brightness": .5}}))
+        monitor.poll()
+        self.assertEqual(monitor.options["brightness"], .5)
+        for broken in ("{", json.dumps({"leds": {"brightness": 7}})):
+            self.save(broken)
+            with self.assertLogs("fmi.leds", "WARNING"):
+                monitor.poll()
+            self.assertEqual(monitor.options["brightness"], .5)
+        self.save(json.dumps({"leds": {"enabled": False}}))
+        monitor.poll()
+        self.assertEqual(monitor.scene()[1]["effect"], "off")
+
+    def test_preview_shows_even_when_off_and_ends_by_itself(self):
+        monitor = self.monitor({"enabled": False})
+        led_strip.request_preview("fill", "#00FF00")
+        monitor.poll()
+        name, shown, _ = monitor.scene()
+        self.assertEqual((name, shown["effect"], shown["colour"]), ("preview", "fill", "#00ff00"))
+        with patch.object(led_strip.time, "time", return_value=time.time() + led_strip.PREVIEW_SECONDS + 1):
             monitor.poll()
-        self.assertEqual(monitor.mode, "offline")
+        self.assertEqual(monitor.scene()[0], "off")
+        with self.assertRaises(ValueError):
+            led_strip.request_preview("fill", "green")
 
 
 class StripTests(unittest.TestCase):
@@ -88,6 +146,7 @@ class StripTests(unittest.TestCase):
         self.result = 0
         self.enterContext(patch.object(led_strip.glob, "glob", return_value=[os.devnull]))
         self.enterContext(patch.object(led_strip.os, "write", side_effect=self.write))
+        self.enterContext(patch.object(led_strip.time, "sleep"))
 
     def write(self, fd, data):
         self.sent.append(data)
@@ -108,33 +167,51 @@ class StripTests(unittest.TestCase):
         with self.assertLogs("fmi.leds", "WARNING"):
             strip.close()
 
+    def test_one_failed_frame_is_retried(self):
+        strip = led_strip.Strip(led_strip.DEFAULTS)
+        with patch.object(led_strip.os, "write", side_effect=[2**32 - 70, 0]) as write:
+            strip.show([led_strip.OFF] * 76)
+            self.assertEqual(write.call_count, 2)
+        strip.close()
+
     def test_missing_controller_names_the_installer(self):
         with patch.object(led_strip.glob, "glob", return_value=[]), \
                 self.assertRaisesRegex(RuntimeError, "install_leds.sh"):
             led_strip.Strip(led_strip.DEFAULTS)
 
-    def run_mode(self, mode, seconds):
-        """Run the loop on a fake clock and return the number of frames sent."""
+    def run_effect(self, effect, seconds, quiet):
+        """Run the loop on a fake clock and return the times at which frames were sent."""
         clock = [1000.0]
         stop = threading.Event()
+        times = []
 
         def wait(delay):
             clock[0] += delay
             if clock[0] >= 1000 + seconds:
                 stop.set()
-        self.sent.clear()
-        strip = led_strip.Strip(led_strip.DEFAULTS)
-        with patch.object(led_strip.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(stop, "wait", side_effect=wait):
-            led_strip.animate(strip, 76, lambda: mode, stop)
-        frames = len(self.sent)
-        strip.close()
-        return frames
 
-    def test_steady_modes_rarely_write_and_motion_is_capped(self):
-        self.assertEqual(self.run_mode("idle", 119), 2)
-        self.assertLessEqual(self.run_mode("printing", 10), 10 * led_strip.FPS + 1)
-        self.assertGreater(self.run_mode("printing", 10), 20)
+        def write(fd, data):
+            times.append(clock[0] - 1000)
+            return 0
+        options = led_strip.settings({"leds": {"enabled": True}})
+        strip = led_strip.Strip(options)
+        scene = ("idle", led_strip.look(effect, "#00ff00"), options)
+        with patch.object(led_strip.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(stop, "wait", side_effect=wait), patch.object(led_strip.os, "write", side_effect=write), \
+                patch.object(led_strip, "logs_quiet", return_value=quiet):
+            led_strip.animate(strip, lambda: scene, stop)
+        strip.close()
+        return times
+
+    def test_steady_light_rarely_writes(self):
+        self.assertEqual(len(self.run_effect("steady", 119, True)), 2)
+
+    def test_movement_stops_when_logs_are_not_filtered(self):
+        for effect in ("run", "rainbow"):
+            limited = self.run_effect(effect, 59, False)
+            self.assertLess(max(limited), led_strip.MOTION_SECONDS + 1)
+            self.assertLessEqual(len(limited), led_strip.MOTION_SECONDS * led_strip.LIMITED_FPS + 2)
+            self.assertGreater(max(self.run_effect(effect, 59, True)), 58)
 
     def test_wiring_test_shows_colours_then_every_led(self):
         stop = threading.Event()
@@ -177,7 +254,7 @@ class OverlayTests(unittest.TestCase):
         source = Path(led_strip.__file__).parent
         station = root / "home/jenna/pt35/print_station"
         for folder in (station, root / "boot/dtb/allwinner", root / "bin",
-                       root / "proc/device-tree", root / "etc/systemd/system"):
+                       root / "proc/device-tree", root / "etc/systemd/system", root / "etc/rsyslog.d"):
             folder.mkdir(parents=True)
         for name in ("print-pet-leds.dts", "fmi-print-leds.service"):
             shutil.copy(source / name, station)
@@ -216,6 +293,8 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(json.loads(config.read_text()),
                          {"station_name": "Wolf", "leds": {"brightness": 0.1, "enabled": True}})
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        for path in led_strip.QUIET_FILES:
+            self.assertTrue((root / str(path)[1:]).is_file(), path)
 
 
 if __name__ == "__main__":

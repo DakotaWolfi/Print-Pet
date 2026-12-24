@@ -64,7 +64,25 @@ os.chmod(temp, os.stat(path).st_mode & 0o777)
 os.replace(temp, path)
 EOF
 
+# The LED driver writes about seven kernel log lines per frame. Drop exactly those,
+# or nonstop effects would fill the RAM disk behind /var/log. The journal cannot
+# filter by text, so it leaves kernel messages to rsyslog (/var/log/kern.log).
+if systemctl is-active --quiet rsyslog; then
+  mkdir -p "$ROOT/etc/systemd/journald.conf.d"
+  printf '%s\n' ':msg, contains, "sunxi:ledc_sunxi" stop' > "$ROOT/etc/rsyslog.d/00-print-pet-leds.conf"
+  printf '%s\n' '[Journal]' 'ReadKMsg=no' > "$ROOT/etc/systemd/journald.conf.d/print-pet-leds.conf"
+  chmod 0644 "$ROOT/etc/rsyslog.d/00-print-pet-leds.conf" "$ROOT/etc/systemd/journald.conf.d/print-pet-leds.conf"
+  systemctl restart rsyslog systemd-journald
+else
+  echo "rsyslog is not running, so effects will stop moving after 20 seconds."
+fi
+
 install -m 0644 "$APP/fmi-print-leds.service" "$ROOT/etc/systemd/system/fmi-print-leds.service"
 systemctl daemon-reload
 systemctl enable fmi-print-leds.service
-echo "Done. Shut down, connect the strip, and start the Pi again."
+if compgen -G "$ROOT/sys/bus/platform/devices/*.ledc/light" >/dev/null; then
+  systemctl restart fmi-print-leds.service
+  echo "Done. The LED strip is running."
+else
+  echo "Done. Restart the Pi to switch the LED strip on (sudo reboot)."
+fi

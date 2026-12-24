@@ -38,6 +38,7 @@ import printer_status
 import receipt_layout
 import studio_layout
 import calibration as calibration_chart
+import led_strip
 import station_services
 from PIL import Image
 from draft_reaction import submit as react_to_draft
@@ -954,6 +955,28 @@ class Handler(BaseHTTPRequestHandler):
             LOG.exception("GET failed")
             self.reply(500, {"error": "Print Pet encountered a problem. Try again."})
 
+    def save_config(self, changes):
+        """Merge changes into the private config file. The caller holds config_lock."""
+        target = self.config_path
+        saved = json.loads(target.read_text()) if target.exists() else {}
+        saved.update(changes)
+        from tempfile import NamedTemporaryFile
+        with NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as temp:
+            temp_path = Path(temp.name)
+            try:
+                json.dump(saved, temp, indent=2)
+                temp.write("\n")
+                temp.flush()
+                os.fsync(temp.fileno())
+            except BaseException:
+                temp.close()
+                temp_path.unlink(missing_ok=True)
+                raise
+        try:
+            temp_path.replace(target)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
     def get(self):
         if not self.permitted(): return
         path = urlsplit(self.path).path
@@ -1005,6 +1028,11 @@ class Handler(BaseHTTPRequestHandler):
             if not admin_allowed(self):
                 return self.reply(403, {"error": "Admin token required"})
             self.reply(200, public_config(self.conf))
+        elif path == "/api/leds":
+            if not self.require_secure_admin(): return
+            if not admin_allowed(self):
+                return self.reply(403, {"error": "Admin token required"})
+            self.reply(200, led_strip.panel(self.conf))
         elif path in ("/api/passes", "/api/diagnostics"):
             if not self.require_secure_admin(): return
             if not admin_allowed(self):
@@ -1088,6 +1116,24 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(201, {**record, "token": token, "url": qr_url,
                                 "qr_png_base64": base64.b64encode(buf.getvalue()).decode("ascii")})
 
+    def change_leds(self, payload):
+        """Show one look briefly, or save strip settings. The LED service picks both up itself."""
+        try:
+            if set(payload) == {"preview"} and isinstance(payload["preview"], dict):
+                led_strip.request_preview(payload["preview"].get("effect"), payload["preview"].get("colour"))
+                return self.reply(200, {"message": f"Showing for {led_strip.PREVIEW_SECONDS} seconds"})
+            changes = payload.get("settings")
+            if set(payload) != {"settings"} or not isinstance(changes, dict) or set(changes) - led_strip.PANEL_KEYS:
+                raise ValueError("Unknown LED setting")
+            with config_lock:
+                leds = {**self.conf.get("leds", {}), **changes}
+                led_strip.settings({"leds": leds})
+                self.save_config({"leds": leds})
+                self.conf["leds"] = leds
+        except ValueError as exc:
+            return self.reply(400, {"error": str(exc)})
+        self.reply(200, led_strip.panel(self.conf))
+
     def do_POST(self):
         try:
             self.post()
@@ -1103,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
         if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/image/normalize", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered",
                                            "/api/bypass", "/api/passes/revoke", "/api/diagnostics", "/api/barcode/preview",
                                            "/api/studio", "/api/studio/preview", "/api/studio/convert", "/api/qr/calibration",
-                                           "/api/queue", "/api/services/restart"):
+                                           "/api/queue", "/api/services/restart", "/api/leds"):
             return self.reply(404, {"error": "Not found"})
         # Same-origin check prevents common cross-site drive-by printing.
         origin = self.headers.get("Origin")
@@ -1341,7 +1387,7 @@ class Handler(BaseHTTPRequestHandler):
                     IMAGE_PREPARE_SLOTS.release()
             if path in ("/api/settings", "/api/logo", "/api/logo/remove", "/api/probe",
                         "/api/printer/recovered", "/api/diagnostics", "/api/bypass", "/api/passes/revoke",
-                        "/api/queue", "/api/services/restart"):
+                        "/api/queue", "/api/services/restart", "/api/leds"):
                 if not self.require_secure_admin(): return
                 if not admin_allowed(self):
                     return self.reply(403, {"error": "Admin token required"})
@@ -1350,6 +1396,8 @@ class Handler(BaseHTTPRequestHandler):
                     if payload.get("action") == "cancel" and not result["cancelled"]:
                         return self.reply(409, {"error": "Only a job still waiting can be cancelled."})
                     return self.reply(200, result)
+                if path == "/api/leds":
+                    return self.change_leds(payload)
                 if path == "/api/services/restart":
                     try:
                         restart_services(payload)
@@ -1402,20 +1450,7 @@ class Handler(BaseHTTPRequestHandler):
                         if changed.get("challenge_enabled") is True:
                             challenge.get_key(create=True)
                             challenge.init_print_code()
-                        target = self.config_path
-                        saved = json.loads(target.read_text()) if target.exists() else {}
-                        saved.update({key: merged[key] for key in changed})
-                        from tempfile import NamedTemporaryFile
-                        with NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as temp:
-                            temp_path = Path(temp.name)
-                            try:
-                                json.dump(saved, temp, indent=2)
-                                temp.write("\n")
-                                temp.flush()
-                                os.fsync(temp.fileno())
-                                temp_path.replace(target)
-                            finally:
-                                temp_path.unlink(missing_ok=True)
+                        self.save_config({key: merged[key] for key in changed})
                         self.conf.update(merged)
                     return self.reply(200, public_config(self.conf))
                 logo = ROOT / "header_logo.png"

@@ -158,6 +158,28 @@ class PassHTTPTests(unittest.TestCase):
         self.assertEqual(status, 201)
         return data
 
+    def test_led_panel_saves_validates_and_previews(self):
+        config = self.servers[1].RequestHandlerClass.config_path
+        config.write_text(json.dumps({"station_name": "Wolf", "leds": {"enabled": True, "count": 60}}))
+        self.conf["leds"] = {"enabled": True, "count": 60}
+        self.assertEqual(self.request("/api/leds")[0], 403)
+        self.assertEqual(self.request("/api/leds", {"settings": {"enabled": False}})[0], 403)
+        status, data = self.request("/api/leds", admin=True)
+        self.assertEqual((status, data["settings"]["enabled"]), (200, True))
+        looks = {**data["settings"]["states"], "idle": {"effect": "aurora", "colour": "#010203"}}
+        status, data = self.request("/api/leds", {"settings": {"brightness": .4, "states": looks}}, admin=True)
+        self.assertEqual((status, data["settings"]["states"]["idle"]["effect"]), (200, "aurora"))
+        saved = json.loads(config.read_text())
+        self.assertEqual((saved["station_name"], saved["leds"]["count"], saved["leds"]["brightness"]), ("Wolf", 60, .4))
+        for bad in ({"settings": {"brightness": 9}}, {"settings": {"count": 5}}, {"settings": []}, {},
+                    {"preview": {"effect": "party", "colour": "#ffffff"}}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.request("/api/leds", bad, admin=True)[0], 400)
+        self.assertEqual(json.loads(config.read_text()), saved)
+        with patch.object(app.led_strip, "PREVIEW", config.with_name("preview.json")):
+            self.assertEqual(self.request("/api/leds", {"preview": {"effect": "run", "colour": "#ffffff"}}, admin=True)[0], 200)
+            self.assertEqual(app.led_strip.read_preview()["effect"], "run")
+
     def test_unreadable_polkit_directory_does_not_break_service_health(self):
         manager = app.station_services
         with patch.object(manager, "POLICY") as policy, patch.object(manager.subprocess, "run", side_effect=OSError):

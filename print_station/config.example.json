@@ -45,7 +45,8 @@
     "brightness": 0.25,
     "max_milliamps": 500,
     "reverse": false,
-    "order": "GRB"
+    "order": "GRB",
+    "speed": 1.0
   },
   "admin_port": 8768,
   "require_https_proxy": false,
