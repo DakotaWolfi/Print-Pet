@@ -2,9 +2,10 @@
 
 The same formulas as renderMoodBase() in esp32/collarpet_esp32/90_LEDEngine.ino of the
 collar-pet repository. The collar has 30 LEDs, so patterns are drawn for 30 and then
-stretched over the strip. "music" is our own: the collar shows a level meter then, and
-two Bluetooth bytes every now and then cannot carry a sound level.
+stretched over the strip. For music we get the colour theme, not the sound level: that
+would need a lot of radio traffic and still arrive late. The movement is our own.
 """
+import colorsys
 import math
 
 LEDS = 30
@@ -89,13 +90,38 @@ def breath(colour, base, depth, speed):
     return each(lambda p, i: (colour, base + depth * swing(p * speed)))
 
 
-def music(p, i):
-    half = LEDS // 2
-    distance = half - 1 - i if i < half else i - half
-    seconds = p / PHASE_PER_SECOND
-    level = (.35 + .45 * abs(math.sin(math.pi * seconds)) + .2 * math.sin(seconds * 2.3)) * half
-    colour = ((0, 180, 255), (20, 255, 100), (255, 150, 0), (255, 30, 20))[min(3, distance * 4 // half)]
-    return colour, .2 * max(.06, min(1, level - distance))
+# The collar's themes, from the middle of the meter to its ends (STOPS in vuColor()).
+THEMES = {
+    "music": ((0, 180, 255), (20, 255, 100), (255, 150, 0), (255, 30, 20)),
+    "music_ocean": ((0, 40, 255), (0, 140, 255), (0, 235, 200), (190, 245, 255)),
+    "music_sunset": ((150, 20, 160), (255, 35, 80), (255, 100, 0), (255, 220, 35)),
+    "music_plasma": ((60, 30, 255), (160, 25, 255), (240, 30, 200), (255, 90, 120)),
+    "music_mono": ((90, 90, 90), (145, 145, 145), (200, 200, 200), (255, 255, 255)),
+    "music_fire": ((120, 8, 0), (255, 40, 0), (255, 130, 0), (255, 230, 90)),
+    "music_ice": ((10, 30, 160), (40, 120, 255), (150, 220, 255), (255, 255, 255)),
+}
+
+
+def blend(stops, place):
+    left = min(2, int(place * 3))
+    mix = place * 3 - left
+    return tuple(a * (1 - mix) + b * mix for a, b in zip(stops[left], stops[left + 1]))
+
+
+def rainbow(place, seconds):
+    hue = (place * 45000 / 65536 - seconds * 11000 / 65536) % 1
+    return tuple(255 * channel for channel in colorsys.hsv_to_rgb(hue, 1, 1))
+
+
+def music(theme):
+    def pattern(p, i):
+        half, seconds = LEDS // 2, p / PHASE_PER_SECOND
+        distance = half - 1 - i if i < half else i - half
+        place = distance / (half - 1)
+        level = (.35 + .45 * abs(math.sin(math.pi * seconds)) + .2 * math.sin(seconds * 2.3)) * half
+        colour = blend(THEMES[theme], place) if theme in THEMES else rainbow(place, seconds)
+        return colour, .2 * max(.06, min(1, level - distance))
+    return each(pattern)
 
 
 MOODS = {
@@ -118,7 +144,7 @@ MOODS = {
                                       .055 + .14 * swing(p * 1.28 + i * 1.73) * swing(p * .77 - i * .91))),
     "confused": each(lambda p, i: confused(p, (i + int(p * .26)) // 3 % 2)),
     "foxfound": foxfound,
-    "music": each(music),
+    **{theme: music(theme) for theme in (*THEMES, "music_rainbow")},
 }
 
 

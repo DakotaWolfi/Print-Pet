@@ -103,6 +103,16 @@ class FriendTest(unittest.TestCase):
         self.assertEqual(len(seen), len(friend.MOODS))
         self.assertEqual(len(led_strip.render("collar", "#ffffff", 1, 1)), 1)
 
+    def test_music_uses_the_theme_of_the_collar(self):
+        middle = lambda mood: led_strip.render(f"collar {mood}", "#ffffff", 1.5, 76)[38]
+        red, green, blue = middle("music_fire")
+        self.assertGreater(red, 3 * max(green, blue))
+        red, green, blue = middle("music_ocean")
+        self.assertGreater(blue, 3 * max(red, green))
+        self.assertEqual(len(set(middle("music_mono"))), 1)
+        rainbow = [led_strip.render("collar music_rainbow", "#ffffff", second, 76)[38] for second in range(6)]
+        self.assertEqual(len({colour.index(max(colour)) for colour in rainbow}), 3)
+
     def test_printing_does_not_make_it_leave(self):
         self.nearby.heard([said("curious")], 1000)
         for second in range(1002, 1200, 2):     # a long print: we do not listen

@@ -28,12 +28,16 @@ QUIET = 0xFF                    # the collar is in stealth or its software stopp
 STATES = ("ready", "busy", "printing", "printed", "paper_low", "paper_empty", "trouble")
 MOODS = ("idle", "content", "curious", "searching", "tracking", "happy", "social", "smug", "listening",
          "sleep", "sleepy", "annoyed", "suspicious", "startled", "overwhelmed", "confused", "foxfound",
-         "music")               # not a mood: the collar shows its level meter
+         # Not moods: the collar shows its level meter, in this colour theme.
+         "music", "music_ocean", "music_sunset", "music_plasma", "music_mono", "music_fire", "music_ice",
+         "music_rainbow")
 COLOURS = {"idle": "#0078ff", "content": "#00c878", "curious": "#00d2ff", "searching": "#0050ff",
            "tracking": "#5a50ff", "happy": "#ffb400", "social": "#ff3ca0", "smug": "#c800ff",
            "listening": "#8c28ff", "sleep": "#140a50", "sleepy": "#32148c", "annoyed": "#ff2800",
            "suspicious": "#ff7800", "startled": "#ffff50", "overwhelmed": "#ff5078", "confused": "#78c8ff",
-           "foxfound": "#ff5a00", "music": "#14ff64"}
+           "foxfound": "#ff5a00", "music": "#14ff64",
+           "music_ocean": "#008cff", "music_sunset": "#ff2350", "music_plasma": "#a019ff", "music_mono": "#c8c8c8",
+           "music_fire": "#ff2800", "music_ice": "#2878ff", "music_rainbow": "#ffb400"}
 
 NEAR_RSSI, FAR_RSSI = -80, -88  # different limits, so that it does not flicker at the edge
 FORGET_SECONDS = 45
