@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Print Pet status lighting: one strip of WS2812-2020 LEDs on SPI3 CS1.
+"""Print Pet status lighting: 76 WS2812B LEDs driven directly from one pin.
 
-Wiring (Orange Pi Zero 3W physical header pins), see LEDS.md:
-  pin 19 SPI3 MOSI -> 74AHCT125 1A,  74AHCT125 1Y -> 330 ohm -> strip DIN
-  pin 26 SPI3 CS1  -> 74AHCT125 1OE (active low)
-
-The e-paper shares MOSI. The buffer passes data only while CS1 is low, so
-display traffic never reaches the strip. Do not wire DIN straight to pin 19.
+Strip 5V to physical pin 2 or 4, GND to pin 6, DIN to pin 26 (PE4). The A733's
+LED controller generates the signal, so Linux scheduling cannot disturb it.
+print-pet-leds.dts hands pin 26 to that controller. See LEDS.md.
 """
 import argparse
+import glob
 import json
 import logging
-import math
+import os
 from pathlib import Path
 import signal
 import threading
@@ -23,42 +21,39 @@ from pet_activity import current as pet_activity
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("fmi.leds")
 
-SPI_BUS, SPI_DEVICE = 3, 1
-# Four SPI bits per LED bit at 3.2 MHz: 312 ns / 938 ns pulses, inside the
-# WS2812-2020 limits (T0H 220-380 ns, T1H 580-1000 ns).
-SPI_HZ = 3_200_000
-RESET = bytes(SPI_HZ * 320 // 8_000_000)  # 320 us low; the LEDs need over 280 us
-SYMBOLS = [bytes((0xE if value & high else 0x8) << 4 | (0xE if value & low else 0x8)
-                 for high, low in ((128, 64), (32, 16), (8, 4), (2, 1)))
-           for value in range(256)]
+# Write only: reading this file makes the vendor driver play a test animation.
+DEVICE_GLOB = "/sys/bus/platform/devices/*.ledc/light"
 
 # Highest datasheet figures across WS2812-2020 revisions, so the estimate errs high.
 CHANNEL_MA = 12
 IDLE_MA = 1
 
 DEFAULTS = {"enabled": False, "count": 76, "brightness": 0.25,
-            "max_milliamps": 800, "reverse": False, "order": "GRB"}
-FPS = 25
+            "max_milliamps": 500, "reverse": False, "order": "GRB"}
+# The vendor driver writes several kernel log lines per frame. Moving effects are
+# therefore slow and brief; steady colours are sent once, then once a minute.
+FPS = 8
+REFRESH_SECONDS = 60
 OFF = (0, 0, 0)
 
 FAULTS = {"paper_empty", "cover_open", "printer_error", "recovery_required",
           "adapter_unavailable", "printer_unreachable", "printer_offline"}
-# mode: (effect, colour, seconds per cycle). Nothing flashes faster than 1 Hz.
+# mode: (effect, colour, seconds per cycle)
 MODES = {
-    "idle": ("breathe", (0, 110, 160), 6),
-    "offline": ("breathe", (90, 40, 0), 4),
-    "fault": ("breathe", (255, 0, 0), 2),
-    "paper_empty": ("breathe", (255, 70, 0), 2),
-    "paper_low": ("breathe", (255, 120, 0), 4),
-    "printing": ("chase", (255, 255, 255), 1.5),
-    "printed": ("breathe", (0, 255, 40), 1.5),
-    "error": ("breathe", (255, 0, 0), 1.5),
-    "web": ("chase", (0, 80, 255), 3),
-    "web_print": ("chase", (0, 160, 255), 1.5),
-    "nfc": ("chase", (150, 0, 255), 3),
-    "nfc_print": ("chase", (200, 0, 255), 1.5),
-    "pair": ("breathe", (150, 0, 255), 1.5),
-    "receiving": ("chase", (0, 200, 160), 2),
+    "idle": ("steady", (0, 60, 90), 1),
+    "offline": ("steady", (60, 25, 0), 1),
+    "fault": ("steady", (255, 0, 0), 1),
+    "paper_empty": ("steady", (255, 70, 0), 1),
+    "paper_low": ("steady", (160, 80, 0), 1),
+    "printing": ("chase", (255, 255, 255), 3),
+    "printed": ("steady", (0, 255, 40), 1),
+    "error": ("steady", (255, 0, 0), 1),
+    "web": ("steady", (0, 80, 255), 1),
+    "web_print": ("steady", (0, 160, 255), 1),
+    "nfc": ("steady", (150, 0, 255), 1),
+    "nfc_print": ("steady", (200, 0, 255), 1),
+    "pair": ("steady", (150, 0, 255), 1),
+    "receiving": ("chase", (0, 200, 160), 3),
     "processing": ("rainbow", OFF, 4),
 }
 
@@ -108,9 +103,8 @@ def render(mode, now, count):
     phase = now / period % 1
     if effect == "rainbow":
         return [wheel(index / count + phase) for index in range(count)]
-    if effect == "breathe":
-        level = .15 + .85 * (1 - math.cos(phase * math.tau)) / 2
-        return [tuple(int(channel * level) for channel in colour)] * count
+    if effect == "steady":
+        return [colour] * count
     tail = max(4, count // 4)
     pixels = []
     for index in range(count):
@@ -136,32 +130,35 @@ def limit(pixels, brightness, budget):
 
 
 def encode(pixels, order="GRB"):
-    """Expand RGB pixels to the SPI bit pattern, with a reset before and after."""
-    channels = ["RGB".index(letter) for letter in order]
-    return RESET + b"".join(SYMBOLS[pixel[channel]] for pixel in pixels for channel in channels) + RESET
+    """Bytes for the driver, which takes RGB and transmits green, red, blue."""
+    first, second, third = ("RGB".index(letter) for letter in order)
+    return bytes(channel for pixel in pixels for channel in (pixel[second], pixel[first], pixel[third]))
 
 
 class Strip:
     def __init__(self, options):
-        import spidev
         self.options = options
-        self.spi = spidev.SpiDev()
-        self.spi.open(SPI_BUS, SPI_DEVICE)
-        self.spi.max_speed_hz = SPI_HZ
-        self.spi.mode = 0
-        self.spi.bits_per_word = 8
+        paths = glob.glob(DEVICE_GLOB)
+        if len(paths) != 1:
+            raise RuntimeError("LED controller not enabled. Run install_leds.sh, then reboot.")
+        self.fd = os.open(paths[0], os.O_WRONLY)
 
     def show(self, pixels):
         pixels = limit(pixels, self.options["brightness"], self.options["max_milliamps"])
         if self.options["reverse"]:
             pixels = pixels[::-1]
-        self.spi.writebytes2(encode(pixels, self.options["order"]))
+        # One raw write per frame. This driver returns 0 on success, which
+        # buffered file objects would treat as "try again" forever.
+        if os.write(self.fd, encode(pixels, self.options["order"])) != 0:
+            raise RuntimeError("LED controller transfer failed. Reboot the Pi if this repeats.")
 
     def close(self):
         try:
             self.show([OFF] * self.options["count"])
+        except (OSError, RuntimeError):
+            LOG.warning("Could not switch the strip off")
         finally:
-            self.spi.close()
+            os.close(self.fd)
 
 
 class Monitor(threading.Thread):
@@ -191,13 +188,18 @@ class Monitor(threading.Thread):
 
 
 def animate(strip, count, get_mode, stop):
-    shown = None
+    shown = sent = None
+    sent_at = 0
     while not stop.is_set():
         mode = get_mode()
         if mode != shown:
             LOG.info("LED mode: %s", mode)
             shown = mode
-        strip.show(render(mode, time.monotonic(), count))
+        now = time.monotonic()
+        frame = render(mode, now, count)
+        if frame != sent or now - sent_at >= REFRESH_SECONDS:
+            strip.show(frame)
+            sent, sent_at = frame, now
         stop.wait(1 / FPS)
 
 
@@ -213,7 +215,7 @@ def test_sequence(strip, count, stop):
         frame = [OFF] * count
         frame[index] = (255, 255, 255)
         strip.show(frame)
-        if stop.wait(.06):
+        if stop.wait(.12):
             return
 
 

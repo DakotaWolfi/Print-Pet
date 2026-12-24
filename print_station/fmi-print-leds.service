@@ -1,5 +1,5 @@
 [Unit]
-Description=FMI Print Pet LED strip (SPI3 CS1)
+Description=FMI Print Pet LED strip (pin 26)
 After=fmi-print-station.service
 # Follows station restarts, including those after a Git update.
 PartOf=fmi-print-station.service
@@ -10,7 +10,7 @@ User=root
 WorkingDirectory=/home/jenna/pt35/print_station
 ExecStart=/usr/bin/python3 /home/jenna/pt35/print_station/led_strip.py
 Restart=on-failure
-RestartSec=10
+RestartSec=30
 NoNewPrivileges=true
 ProtectSystem=strict
 PrivateTmp=true

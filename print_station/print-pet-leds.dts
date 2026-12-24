@@ -1,0 +1,26 @@
+/dts-v1/;
+/plugin/;
+
+/* Orange Pi Zero 3W: give PE4 (physical pin 26) to the A733 LED controller.
+ * PE4 is otherwise an unused second SPI3 chip select. The e-paper keeps
+ * PE0-PE3 and /dev/spidev3.0. */
+
+&spi3_pin_default {
+	pins = "PE1", "PE2", "PE3", "PE0";
+};
+
+&spi3_pin_sleep {
+	pins = "PE1", "PE2", "PE3", "PE0";
+};
+
+&spi3 {
+	spidev@1 {
+		status = "disabled";
+	};
+};
+
+&ledc {
+	led_count = <76>;
+	reset_ns = <300000>;
+	status = "okay";
+};

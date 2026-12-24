@@ -43,7 +43,7 @@
     "enabled": false,
     "count": 76,
     "brightness": 0.25,
-    "max_milliamps": 800,
+    "max_milliamps": 500,
     "reverse": false,
     "order": "GRB"
   },

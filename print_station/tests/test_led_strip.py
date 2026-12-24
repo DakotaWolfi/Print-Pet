@@ -1,7 +1,11 @@
-"""LED strip encoding, power limit and state mapping (no SPI hardware)."""
-import sys
+"""LED strip encoding, power limit and state mapping (no LED hardware)."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import threading
-import types
 import unittest
 from unittest.mock import patch
 
@@ -9,33 +13,20 @@ import app
 import led_strip
 
 
-def decode(wire):
-    """Read the SPI bit stream back the way a WS2812 does: by high-pulse length."""
-    bits = "".join(f"{byte:08b}" for byte in wire).strip("0")
-    bits += "0" * (-len(bits) % 4)
-    symbols = [bits[i:i + 4] for i in range(0, len(bits), 4)]
-    assert set(symbols) <= {"1000", "1110"}
-    data = "".join("1" if symbol == "1110" else "0" for symbol in symbols)
-    return bytes(int(data[i:i + 8], 2) for i in range(0, len(data), 8))
+def on_wire(data):
+    """What the driver transmits: buf RGB is packed as (g << 16) | (r << 8) | b, high byte first."""
+    return bytes(channel for i in range(0, len(data), 3) for channel in (data[i + 1], data[i], data[i + 2]))
 
 
 class EncodingTests(unittest.TestCase):
-    def test_every_value_round_trips_in_grb_order(self):
-        pixels = [(value, 255 - value, value ^ 0x55) for value in range(256)]
-        expected = bytes(channel for r, g, b in pixels for channel in (g, r, b))
-        self.assertEqual(decode(led_strip.encode(pixels)), expected)
-        self.assertEqual(decode(led_strip.encode([(1, 2, 3)], "BRG")), bytes((3, 1, 2)))
+    def test_colour_order_on_the_wire(self):
+        self.assertEqual(led_strip.encode([(1, 2, 3)]), bytes((1, 2, 3)))
+        for order in ("GRB", "RGB", "BRG", "RBG", "GBR", "BGR"):
+            expected = bytes((1, 2, 3)["RGB".index(letter)] for letter in order)
+            self.assertEqual(on_wire(led_strip.encode([(1, 2, 3)], order)), expected)
 
-    def test_timing_is_within_the_datasheet(self):
-        bit = 1e9 / led_strip.SPI_HZ
-        self.assertTrue(220 <= bit <= 380)
-        self.assertTrue(580 <= bit * 3 <= 1000)
-        self.assertGreater(len(led_strip.RESET) * 8 * bit, 280_000)
-
-    def test_76_led_frame_fits_one_spidev_transfer(self):
-        wire = led_strip.encode([(255, 255, 255)] * 76)
-        self.assertEqual(len(wire), 76 * 12 + 2 * len(led_strip.RESET))
-        self.assertLessEqual(len(led_strip.encode([led_strip.OFF] * 300)), 4096)
+    def test_76_led_frame_size(self):
+        self.assertEqual(len(led_strip.encode([led_strip.OFF] * 76)), 228)
 
 
 class PowerTests(unittest.TestCase):
@@ -60,7 +51,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_invalid_values(self):
         for bad in ({"count": 0}, {"count": True}, {"count": "76"}, {"brightness": 1.1}, {"brightness": True},
-                    {"max_milliamps": 5}, {"order": "RGBW"}, {"order": 3}, {"enabled": 1}, {"pin": 26}, []):
+                    {"max_milliamps": 5}, {"order": "RGBW"}, {"order": 3}, {"enabled": 1}, {"pin": 19}, []):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 led_strip.settings({"leds": bad})
 
@@ -94,41 +85,137 @@ class ModeTests(unittest.TestCase):
 class StripTests(unittest.TestCase):
     def setUp(self):
         self.sent = []
-        self.opened = []
-        test = self
+        self.result = 0
+        self.enterContext(patch.object(led_strip.glob, "glob", return_value=[os.devnull]))
+        self.enterContext(patch.object(led_strip.os, "write", side_effect=self.write))
 
-        class SpiDev:
-            def open(self, *device):
-                test.opened.append(device)
+    def write(self, fd, data):
+        self.sent.append(data)
+        return self.result
 
-            def writebytes2(self, data):
-                test.sent.append(bytes(data))
-
-            def close(self):
-                test.opened.append("closed")
-        self.enterContext(patch.dict(sys.modules, {"spidev": types.SimpleNamespace(SpiDev=SpiDev)}))
-
-    def test_uses_cs1_not_the_display_and_blanks_on_close(self):
+    def test_zero_return_is_success_and_close_blanks(self):
         strip = led_strip.Strip({**led_strip.DEFAULTS, "count": 2, "brightness": 1, "reverse": True})
         strip.show([(255, 0, 0), (0, 0, 255)])
-        self.assertEqual(decode(self.sent[0]), bytes((0, 0, 255, 0, 255, 0)))
+        self.assertEqual(self.sent, [bytes((0, 0, 255, 255, 0, 0))])
         strip.close()
-        self.assertEqual(self.sent[-1], led_strip.encode([led_strip.OFF] * 2))
-        self.assertEqual(self.opened, [(3, 1), "closed"])
+        self.assertEqual(self.sent[-1], bytes(6))
 
-    def test_animation_and_wiring_test_stop_promptly(self):
+    def test_driver_failure_is_reported(self):
         strip = led_strip.Strip(led_strip.DEFAULTS)
+        self.result = 2**32 - 62  # -ETIME, returned by the driver through a u32
+        with self.assertRaisesRegex(RuntimeError, "transfer failed"):
+            strip.show([led_strip.OFF] * 76)
+        with self.assertLogs("fmi.leds", "WARNING"):
+            strip.close()
+
+    def test_missing_controller_names_the_installer(self):
+        with patch.object(led_strip.glob, "glob", return_value=[]), \
+                self.assertRaisesRegex(RuntimeError, "install_leds.sh"):
+            led_strip.Strip(led_strip.DEFAULTS)
+
+    def run_mode(self, mode, seconds):
+        """Run the loop on a fake clock and return the number of frames sent."""
+        clock = [1000.0]
         stop = threading.Event()
 
-        def mode():
-            if len(self.sent) == 2:
+        def wait(delay):
+            clock[0] += delay
+            if clock[0] >= 1000 + seconds:
                 stop.set()
-            return "idle"
-        led_strip.animate(strip, 76, mode, stop)
-        self.assertEqual(len(self.sent), 3)
-        with patch("builtins.print"):
+        self.sent.clear()
+        strip = led_strip.Strip(led_strip.DEFAULTS)
+        with patch.object(led_strip.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(stop, "wait", side_effect=wait):
+            led_strip.animate(strip, 76, lambda: mode, stop)
+        frames = len(self.sent)
+        strip.close()
+        return frames
+
+    def test_steady_modes_rarely_write_and_motion_is_capped(self):
+        self.assertEqual(self.run_mode("idle", 119), 2)
+        self.assertLessEqual(self.run_mode("printing", 10), 10 * led_strip.FPS + 1)
+        self.assertGreater(self.run_mode("printing", 10), 20)
+
+    def test_wiring_test_shows_colours_then_every_led(self):
+        stop = threading.Event()
+        strip = led_strip.Strip(led_strip.DEFAULTS)
+        with patch("builtins.print"), patch.object(stop, "wait", return_value=False):
             led_strip.test_sequence(strip, 76, stop)
-        self.assertEqual(len(self.sent), 4)
+        self.assertEqual(len(self.sent), 3 + 76)
+        strip.close()
+
+
+@unittest.skipUnless(shutil.which("dtc") and shutil.which("fdtoverlay"), "device-tree-compiler not installed")
+class OverlayTests(unittest.TestCase):
+    BASE = """/dts-v1/;
+    / { soc { #address-cells = <1>; #size-cells = <0>;
+      pins { spi3_pin_default: a { pins = "PE1","PE2","PE3","PE4","PE0"; function = "spi3"; };
+             spi3_pin_sleep: b { pins = "PE1","PE2","PE3","PE4","PE0"; function = "gpio_in"; };
+             ledc_pins_a: c { pins = "PE4"; function = "ledc"; }; };
+      spi3: spi@3 { reg = <3>; #address-cells = <1>; #size-cells = <0>; status = "okay";
+        spidev@0 { reg = <0>; }; spidev@1 { reg = <1>; }; };
+      ledc: ledc@4 { reg = <4>; led_count = <34>; pinctrl-0 = <&ledc_pins_a>; status = "disabled"; }; }; };"""
+
+    def test_pin_26_moves_to_the_led_controller_and_display_is_kept(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "base.dts").write_text(self.BASE)
+        source = Path(led_strip.__file__).with_name("print-pet-leds.dts")
+
+        def run(*command):
+            return subprocess.run(command, check=True, capture_output=True, text=True, cwd=folder).stdout.strip()
+        run("dtc", "-@", "-q", "-O", "dtb", "-o", "base.dtb", "base.dts")
+        run("dtc", "-@", "-q", "-O", "dtb", "-o", "leds.dtbo", str(source))
+        run("fdtoverlay", "-i", "base.dtb", "-o", "out.dtb", "leds.dtbo")
+        for path, prop, expected in (
+                ("/soc/pins/a", "pins", "PE1 PE2 PE3 PE0"), ("/soc/pins/b", "pins", "PE1 PE2 PE3 PE0"),
+                ("/soc/spi@3", "status", "okay"), ("/soc/spi@3/spidev@1", "status", "disabled"),
+                ("/soc/ledc@4", "status", "okay"), ("/soc/ledc@4", "led_count", "76")):
+            self.assertEqual(run("fdtget", "out.dtb", path, prop), expected)
+
+    def test_installer_on_a_fake_pi(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = Path(led_strip.__file__).parent
+        station = root / "home/jenna/pt35/print_station"
+        for folder in (station, root / "boot/dtb/allwinner", root / "bin",
+                       root / "proc/device-tree", root / "etc/systemd/system"):
+            folder.mkdir(parents=True)
+        for name in ("print-pet-leds.dts", "fmi-print-leds.service"):
+            shutil.copy(source / name, station)
+        config = station / "config.json"
+        config.write_text('{"station_name": "Wolf", "leds": {"brightness": 0.1}}')
+        config.chmod(0o600)
+        (root / "proc/device-tree/compatible").write_bytes(b"xunlong,orangepi-4-pro\0arm,sun60iw2p1\0")
+        release = root / "etc/orangepi-release"
+        release.write_text('BOARD_NAME="Orange Pi Zero 3W"\n')
+        settings = root / "boot/orangepiEnv.txt"
+        original = "verbosity=1\noverlays=spi3-cs0-cs1-spidev\nuser_overlays=other"
+        settings.write_text(original)
+        # Stand in for root, account switching and systemd only.
+        for name, body in (("id", "echo 0"), ("systemctl", "exit 0"), ("runuser", 'shift 3; exec "$@"')):
+            (root / "bin" / name).write_text("#!/bin/bash\n" + body + "\n")
+            (root / "bin" / name).chmod(0o755)
+        env = {**os.environ, "LED_ROOT": str(root), "PATH": f"{root / 'bin'}:{os.environ['PATH']}"}
+        board = root / "boot/dtb/allwinner/sun60i-a733-orangepi-zero3w.dtb"
+
+        def install(base=self.BASE):
+            subprocess.run(["dtc", "-@", "-q", "-O", "dtb", "-o", str(board)], input=base, text=True, check=True)
+            return subprocess.run(["bash", str(source / "install_leds.sh")], env=env, capture_output=True, text=True)
+
+        self.assertIn("Nothing was changed", install("/dts-v1/; / { };").stdout)
+        release.write_text('BOARD_NAME="Orange Pi 4 Pro"\n')
+        self.assertIn("only for", install().stdout)
+        release.write_text('BOARD_NAME="Orange Pi Zero 3W"\n')
+        self.assertEqual(settings.read_text(), original)
+        self.assertFalse((root / "boot/overlay-user").exists())
+        for _ in range(2):  # Safe to run again.
+            result = install()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(settings.read_text().strip(), original + " print-pet-leds")
+        self.assertEqual((root / "boot/orangepiEnv.txt.before-leds").read_text(), original)
+        self.assertTrue((root / "boot/overlay-user/print-pet-leds.dtbo").is_file())
+        self.assertEqual(json.loads(config.read_text()),
+                         {"station_name": "Wolf", "leds": {"brightness": 0.1, "enabled": True}})
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":
