@@ -39,6 +39,14 @@
     "rotation": 180,
     "refresh_interval_seconds": 90
   },
+  "leds": {
+    "enabled": false,
+    "count": 76,
+    "brightness": 0.25,
+    "max_milliamps": 800,
+    "reverse": false,
+    "order": "GRB"
+  },
   "admin_port": 8768,
   "require_https_proxy": false,
   "printer_mdns_name": "",

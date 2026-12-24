@@ -4,6 +4,7 @@ A standalone thermal receipt kiosk for the Orange Pi Zero 3W. The Epson TM-T88VI
 
 See the [Creative Playground guide](CREATIVE_PLAYGROUND.md) for Studio tools, draft recovery, sharing and calibration. [Creative Freedom](CREATIVE_FREEDOM.md) covers the two editors and shared image editing. The [Creative Receipts guide](CREATIVE_RECEIPTS.md) covers temporary passes, diagnostics, deployment and rollback.
 The [physical testing and recovery guide](PHYSICAL_TESTING.md) covers Android imports, draft validation, queue management and secured service restarts.
+The [LED strip guide](LEDS.md) covers wiring, power and setup for the 76 status LEDs.
 
 ## Quick start
 
