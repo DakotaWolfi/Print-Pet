@@ -192,6 +192,80 @@ class PassHTTPTests(unittest.TestCase):
             policy.is_file.return_value = False
             self.assertFalse(manager.health()["restart_configured"])
 
+    def event(self, network="151.217.0.0/18"):
+        """The station's Wi-Fi at an event, and a display code that can be read."""
+        import ipaddress
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        key, code = state / "challenge.key", state / "code.json"
+        self.enterContext(patch.object(app.guest_access, "wifi_network", return_value=ipaddress.ip_network(network)))
+        self.enterContext(patch.object(app, "WRONG_CODES", {}))
+        # The files are default arguments, also used by calls inside the module.
+        for name, defaults in {"get_key": (False, key), "init_print_code": (code,), "display_code": (code,),
+                               "check_display_code": (code,), "rotate_display_code": (code,)}.items():
+            self.enterContext(patch.object(getattr(app.challenge, name), "__defaults__", defaults))
+        return lambda: app.challenge.display_code(app.challenge.get_key())
+
+    def visitor(self, address, path="/", data=None):
+        """A request on the guest page from this address."""
+        server = self.servers[0]
+        accept = server.get_request
+        with patch.object(server, "get_request", lambda: (accept()[0], (address, 5555))):
+            try:
+                return self.request(path, data)
+            except json.JSONDecodeError:
+                return 200, None
+
+    def switch(self, on):
+        with patch("mailbox_auth.read_key", return_value=b"K" * 32):
+            return self.request("/api/event-guests", {"on": on}, headers={"X-FMI-NFC-Internal": (b"K" * 32).hex()})
+
+    def test_event_switch_lets_the_wifi_network_print_with_the_code(self):
+        code = self.event()
+        guest, other = "151.217.9.9", "151.217.200.1"
+        self.assertEqual(self.visitor(guest)[0], 403)
+        self.assertEqual(self.switch(True), (200, {"event_guests": True}))
+        self.assertTrue(json.loads(self.servers[0].RequestHandlerClass.config_path.read_text())["event_guests"])
+        self.assertEqual(self.visitor(guest)[0], 200)
+        self.assertEqual(self.visitor(other)[0], 403)
+        status = self.visitor(guest, "/api/status")[1]
+        self.assertEqual((status["event_guests"], status["challenge_enabled"], status["admin_print"]), (True, True, False))
+        self.assertEqual(self.visitor(guest, "/api/print", self.fine)[1]["code"], "guest_code_invalid")
+        used = code()
+        self.assertEqual(self.visitor(guest, "/api/print", {**self.fine, "challenge_code": used})[0], 202)
+        self.assertEqual(self.visitor(guest, "/api/print", {**self.fine, "challenge_code": used})[0], 403)
+        # The event may use the same private addresses as home: the code counts for everybody.
+        self.assertEqual(self.visitor("192.168.1.5", "/api/print", self.fine)[0], 403)
+        for path in ("/api/settings", "/api/history"):
+            self.assertEqual(self.visitor(guest, path)[0], 403)
+        self.assertEqual(self.switch(False)[0], 200)
+        self.assertEqual(self.visitor(guest)[0], 403)
+        self.assertEqual(self.visitor("192.168.1.5", "/api/print", self.fine)[0], 202)
+
+    def test_event_switch_belongs_to_the_paired_pt35(self):
+        self.event()
+        for request in (lambda: self.request("/api/event-guests", {"on": True}),
+                        lambda: self.request("/api/event-guests", {"on": True}, admin=True),
+                        lambda: self.visitor("192.168.1.5", "/api/event-guests", {"on": True})):
+            self.assertEqual(request()[0], 403)
+        self.assertEqual(self.switch("yes")[0], 400)
+        self.assertFalse(self.conf["event_guests"])
+
+    def test_wrong_codes_are_limited_per_visitor(self):
+        code = self.event()
+        self.switch(True)
+        wrong = "000000" if code() != "000000" else "111111"
+        for _ in range(app.WRONG_CODE_LIMIT):
+            self.assertEqual(self.visitor("151.217.9.9", "/api/print", {**self.fine, "challenge_code": wrong})[0], 403)
+        self.assertEqual(self.visitor("151.217.9.9", "/api/print", {**self.fine, "challenge_code": code()})[0], 429)
+        self.assertEqual(self.visitor("151.217.9.8", "/api/print", {**self.fine, "challenge_code": code()})[0], 202)
+
+    def test_https_page_is_no_way_around_the_guest_rule(self):
+        self.event()
+        stranger = {"X-Forwarded-For": "151.217.9.9", "X-Forwarded-Proto": "https"}
+        with patch.object(app, "admin_allowed", return_value=False):
+            self.assertEqual(self.request("/api/print", self.fine, admin=True, headers=stranger)[0], 403)
+        self.assertEqual(self.request("/api/print", self.fine, admin=True, headers=stranger)[0], 202)
+
     def test_umlaut_fine_is_queued_and_audited(self):
         fine = {"name": "Jürg", "message": "Größe überschritten", "location": "Zürich"}
         status, result = self.request("/api/print", fine)

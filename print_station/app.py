@@ -62,6 +62,7 @@ DEFAULT = {
     "public_base_url": "", "nfc_url": "",
     "nfc_i2c_bus": None, "nfc_auto_update": False,
     "challenge_enabled": False,
+    "event_guests": False,  # let the station's own Wi-Fi network in, always with the display code
     "pet_draft_reactions": True,
     "pet_personality": True,
     "cutter_allowance_mm": 0,
@@ -243,7 +244,21 @@ def client_is_local(addr, conf):
 
 def allowed(addr, conf):
     mode = conf["access_mode"]
-    return mode in ("public", "both") or client_is_local(addr, conf)
+    return mode in ("public", "both") or client_is_local(addr, conf) or guest_access.is_event_guest(addr, conf)
+
+WRONG_CODES = {}
+WRONG_CODE_LIMIT, WRONG_CODE_SECONDS = 10, 600
+
+def too_many_wrong_codes(addr, wrong=False):
+    """Six digits must not be found by trying. The caller holds lock."""
+    now = time.monotonic()
+    recent = [at for at in WRONG_CODES.get(addr, []) if now - at < WRONG_CODE_SECONDS]
+    if wrong:
+        if len(WRONG_CODES) >= 1000:
+            for key in [key for key, times in WRONG_CODES.items() if now - times[-1] >= WRONG_CODE_SECONDS]:
+                del WRONG_CODES[key]
+        WRONG_CODES[addr] = recent = (recent + [now])[-WRONG_CODE_LIMIT:]
+    return len(recent) >= WRONG_CODE_LIMIT
 
 def make_ticket(name, message, conf, details=None, ticket_id=None, issued_at=None):
     """Detailed, left-photo-style AWOO fine with real ticket number and local time."""
@@ -1069,7 +1084,8 @@ class Handler(BaseHTTPRequestHandler):
                              "printing": printing_now,
                              "printer_recovery_required": not printing_now and printer_recovery_required(),
                              "nfc_url": guest_access.guest_url(self.conf) if self.conf.get("nfc_url") else self.conf["public_base_url"],
-                             "challenge_enabled": self.conf["challenge_enabled"],
+                             "challenge_enabled": guest_access.code_required(self.conf),
+                             "event_guests": bool(self.conf["event_guests"]),
                              "image_settings": {k: self.conf[k] for k in IMAGE_SETTINGS},
                              "studio_settings": {"max_height_dots": studio_layout.MAX_HEIGHT,
                                                  "max_layer_width": studio_layout.MAX_LAYER_WIDTH,
@@ -1149,7 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
         if urlsplit(self.path).path not in ("/api/print", "/api/custom", "/api/image/prepare", "/api/image/normalize", "/api/pet/draft", "/api/settings", "/api/logo", "/api/logo/remove", "/api/probe", "/api/admin/login", "/api/admin/logout", "/api/printer/recovered",
                                            "/api/bypass", "/api/passes/revoke", "/api/diagnostics", "/api/barcode/preview",
                                            "/api/studio", "/api/studio/preview", "/api/studio/convert", "/api/qr/calibration",
-                                           "/api/queue", "/api/services/restart", "/api/leds"):
+                                           "/api/queue", "/api/services/restart", "/api/leds", "/api/event-guests"):
             return self.reply(404, {"error": "Not found"})
         # Same-origin check prevents common cross-site drive-by printing.
         origin = self.headers.get("Origin")
@@ -1500,16 +1516,39 @@ class Handler(BaseHTTPRequestHandler):
                                hmac.compare_digest(provided,read_key(HOST_KEY).hex()))
                 except (OSError,ValueError):
                     pass
+            if path == "/api/event-guests":
+                if not nfc_owner:
+                    return self.reply(403, {"error": "Only the paired PT35 can change this"})
+                if type(payload.get("on")) is not bool:
+                    return self.reply(400, {"error": "on must be true or false"})
+                with config_lock:
+                    if payload["on"]:
+                        challenge.get_key(create=True)
+                        challenge.init_print_code()
+                    self.save_config({"event_guests": payload["on"]})
+                    self.conf["event_guests"] = payload["on"]
+                LOG.info("Guest switch: %s", "on" if payload["on"] else "off")
+                return self.reply(200, {"event_guests": payload["on"]})
+            # Through the HTTPS proxy every visitor arrives from localhost. Printing there
+            # follows the same rule as on the guest page.
+            if not nfc_owner and not allowed(request_identity(self), self.conf) and not admin_allowed(self):
+                return self.reply(403, {"error": "Local-network access only"})
             pass_value = payload.get("print_pass", "")
             entered = payload.get("challenge_code", "")
             if not nfc_owner and pass_value != "":
                 print_pass.digest(pass_value)  # reject malformed or obsolete legacy passes
-            if not calibration and not nfc_owner and not pass_value and self.conf["challenge_enabled"]:
+            if not calibration and not nfc_owner and not pass_value and guest_access.code_required(self.conf):
+                with lock:
+                    if too_many_wrong_codes(request_identity(self)):
+                        return self.reply(429, {"error": "Too many wrong codes. Try again in ten minutes."})
                 try:
                     valid = challenge.check_display_code(challenge.get_key(), entered)
                 except (OSError, ValueError):
                     return self.reply(503, {"code": "challenge_unavailable", "error": "Guest code service unavailable"})
                 if not valid:
+                    if entered:
+                        with lock:
+                            too_many_wrong_codes(request_identity(self), wrong=True)
                     return self.reply(403, {"code": "guest_code_invalid", "error": "Enter the current six-digit code shown on Print Pet"})
             state = printer_snapshot(self.conf, refresh=True)
             if state["connection"] in printer_status.CONDITIONS:
@@ -1625,7 +1664,7 @@ class Handler(BaseHTTPRequestHandler):
 
             with lock:
                 now = time.monotonic()
-                guest_code = self.conf["challenge_enabled"] and not calibration and not nfc_owner and not pass_value
+                guest_code = guest_access.code_required(self.conf) and not calibration and not nfc_owner and not pass_value
                 if guest_code:
                     secret = challenge.get_key()
                     if not challenge.check_display_code(secret, entered):
@@ -1676,7 +1715,7 @@ def main():
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     conf = load_config(Path(args.config))
-    if conf.get("challenge_enabled"):
+    if guest_access.code_required(conf):
         challenge.get_key(create=True)
         challenge.init_print_code()
     receipt_store.abandon_interrupted_jobs()

@@ -158,6 +158,13 @@ class SetupTests(unittest.TestCase):
             self.station.process(message, KEY)
         self.assertEqual(len(self.nmcli.calls), before)
 
+    def test_guest_switch(self):
+        asked = []
+        self.setup_station.guests = lambda on: asked.append(on) or bool(on)
+        self.assertEqual(self.pt35({"do": "guests", "on": True}), (0, [{"guests": True}]))
+        self.assertEqual(self.pt35({"do": "guests", "on": "yes"})[0], 2)
+        self.assertEqual(asked, [True])
+
     def test_longest_request_fits(self):
         wish = {"do": "wifi", "ssid": "s" * 32, "kind": "enterprise", "user": "u" * 100, "password": "p" * 100, "server": "r" * 96 + ".net"}
         self.assertEqual(self.pt35(wish)[0], 0)
@@ -215,13 +222,14 @@ class SetupTests(unittest.TestCase):
                 patch.object(mailbox_host, "setup"), patch.object(mailbox_host, "receive", receive), \
                 patch.object(mailbox_host, "respond", lambda _bus, data: outbox.append(data) or True), \
                 patch.object(mailbox_host, "pet_report"), patch.object(mailbox_host, "keep_address"), \
-                patch.object(mailbox_host, "ReplayGuard"):
+                patch.object(mailbox_host, "ReplayGuard"), \
+                patch.object(mailbox_host, "http_json", return_value={"event_guests": True}):
             thread = threading.Thread(target=host, daemon=True)
             thread.start()
             code, said = self.pt35({"do": "info"}, exchange=exchange)
             stop.append(True)
             thread.join(5)
-        self.assertEqual((code, said), (0, [{"ssid": "Den: 5G", "ip": "192.168.200.7", "job": {"name": "", "state": "idle"}}]))
+        self.assertEqual((code, said), (0, [{"ssid": "Den: 5G", "ip": "192.168.200.7", "guests": True, "job": {"name": "", "state": "idle"}}]))
         self.assertEqual(len(lost), 5)
         self.assertEqual(len([call for call in self.nmcli.calls if "--active" in call]), 1)
 

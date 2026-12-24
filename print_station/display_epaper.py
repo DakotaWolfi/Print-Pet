@@ -9,7 +9,7 @@ import urllib.request
 from PIL import Image, ImageDraw, ImageFont
 from epaper_test import Epaper
 import challenge
-from guest_access import authorize_url, guest_url as guest_print_url
+from guest_access import authorize_url, code_required, guest_url as guest_print_url
 import friend
 from pet_activity import current as pet_activity
 from draft_reaction import current as current_draft
@@ -185,7 +185,7 @@ def snapshot(conf):
     if activity == "idle" and friend.current():
         activity = "friend"
     try:
-        code=challenge.display_code(challenge.get_key()) if conf.get("challenge_enabled") else ""
+        code=challenge.display_code(challenge.get_key()) if code_required(conf) else ""
     except (OSError, ValueError):
         code="------"
     try:

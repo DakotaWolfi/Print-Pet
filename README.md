@@ -17,6 +17,7 @@ The **Setup** tab of the PT35 app puts the station on another Wi-Fi over NFC, so
 - Only the paired PT35 can do this. The password is encrypted with the pairing key and is never on a command line.
 - If the new Wi-Fi does not work, the station returns to the one it had. Known networks stay saved.
 - For networks with user and password (EAP-TTLS/PAP, as on the Chaos Communication Congress) the server name is checked, so a fake access point does not get the password.
+- *Let people on this Wi-Fi print* opens the guest page to the network the station's Wi-Fi is in, for events that hand out public addresses. While it is on, everybody needs the code from the display, and ten wrong codes block an address for ten minutes. The admin page is not affected. Off by default.
 - Without network time, the station takes the time from the PT35.
 - The HTTPS admin page (`https://<address> {` in `/etc/caddy/Caddyfile`) follows the station's address. The first version is kept as `Caddyfile.before-nfc-setup`.
 

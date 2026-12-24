@@ -196,7 +196,9 @@ def _follow_address(caddyfile):
 class Setup:
     """Runs the owner's requests. One slow job at a time."""
 
-    def __init__(self):
+    def __init__(self, guests=None):
+        """guests(on) sets the web app's guest switch, guests(None) reads it."""
+        self.guests = guests or (lambda on: False)
         self.job = {"name": "", "state": "idle"}
         self.networks = []
         self.lock = threading.Lock()
@@ -239,7 +241,11 @@ class Setup:
             return {"job": self.job}
         if command == "info":
             _, ssid = active()
-            return {"ssid": ssid, "ip": address(), "job": self.job}
+            return {"ssid": ssid, "ip": address(), "guests": self.guests(None), "job": self.job}
+        if command == "guests":
+            if type(request.get("on")) is not bool:
+                raise ValueError("Guest switch must be on or off")
+            return {"guests": self.guests(request["on"])}
         if command == "scan":
             return self.start("scan", self.scan)
         if command == "networks":

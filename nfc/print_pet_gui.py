@@ -55,6 +55,8 @@ class PrintPetApp(tk.Tk):
         self.wifi_password=tk.StringVar()
         self.wifi_server=tk.StringVar(value="radius.c3noc.net")
         self.show_password=tk.BooleanVar(value=False)
+        self.guests=tk.BooleanVar(value=False)
+        self.guests_known=False
         self.found={}
         self.events=queue.Queue()
         self.busy=False
@@ -202,7 +204,17 @@ class PrintPetApp(tk.Tk):
         row(4,"Server",self.server_entry,column=2)
         ttk.Button(page,text="Connect Print Pet to this Wi-Fi",style="Accent.TButton",
                    command=self._connect).grid(row=5,column=0,columnspan=5,sticky="ew",pady=(6,0))
+        ttk.Checkbutton(page,text="Let people on this Wi-Fi print, with the code from the display",
+                        variable=self.guests,command=self._toggle_guests).grid(
+                            row=6,column=0,columnspan=5,sticky="w",pady=(8,0))
         self._security_changed()
+
+    def _toggle_guests(self):
+        busy=self.busy
+        if not busy:
+            self._setup({"do":"guests","on":self.guests.get()})
+        if busy or not self.busy:       # not sent
+            self.guests.set(self.guests_known)
 
     def _kind(self):
         return next(kind for kind,label in SECURITY if label==self.security.get())
@@ -254,6 +266,10 @@ class PrintPetApp(tk.Tk):
             self.found={ssid:kind for ssid,_,kind in answer["networks"]}
             self.ssid_box.configure(values=list(self.found))
             self.state.set(f"{len(self.found)} Wi-Fi found — open the list to choose")
+        if "guests" in answer:
+            self.guests_known=bool(answer["guests"])
+            self.state.set("People on this Wi-Fi may print with the code" if self.guests_known
+                           else "Guest printing is off for this Wi-Fi")
         if "ip" in answer:
             self.network.set("Print Pet's Wi-Fi: "+(answer.get("ssid") or "none")
                              +"  ·  "+(answer["ip"] or "no address"))
@@ -384,6 +400,7 @@ class PrintPetApp(tk.Tk):
                 elif event[0]=="exit":
                     self.busy=False
                     if self.action=="setup":
+                        self.guests.set(self.guests_known)     # what the station really has
                         if self.state.get()=="Communicating over NFC…":
                             self.state.set("NFC error — see log")
                     elif event[1]:

@@ -1,6 +1,8 @@
 """Guest-only destinations. NFC always uses the unadorned destination."""
+import ipaddress
 import json
 import subprocess
+import time
 from urllib.parse import urlencode, urlsplit
 
 
@@ -20,6 +22,42 @@ def guest_url(conf):
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return ""
+
+
+_network = {"until": 0.0, "value": None}
+
+
+def wifi_network():
+    """The network of the station's Wi-Fi, asked again every 20 seconds. None without Wi-Fi."""
+    if time.monotonic() >= _network["until"]:
+        value = None
+        try:
+            data = subprocess.check_output(["ip", "-j", "-4", "addr", "show", "dev", "wlan0"], text=True, timeout=2, stderr=subprocess.DEVNULL)
+            for iface in json.loads(data):
+                for addr in iface.get("addr_info", []):
+                    if addr.get("family") == "inet" and addr.get("local") and 8 <= int(addr["prefixlen"]) <= 32:
+                        value = ipaddress.ip_network(f"{addr['local']}/{addr['prefixlen']}", strict=False)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
+        _network.update(until=time.monotonic() + 20, value=value)
+    return _network["value"]
+
+
+def is_event_guest(address, conf):
+    """Somebody on the same Wi-Fi network, while the owner has the guest switch on."""
+    if not conf.get("event_guests"):
+        return False
+    try:
+        address, network = ipaddress.ip_address(address), wifi_network()
+        return network is not None and address in network
+    except (ValueError, TypeError):
+        return False
+
+
+def code_required(conf):
+    """With the guest switch on everybody needs the code from the display: many events
+    hand out the same private addresses that count as home here."""
+    return bool(conf.get("challenge_enabled") or conf.get("event_guests"))
 
 
 def authorize_url(url, field, value):

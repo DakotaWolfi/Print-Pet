@@ -144,7 +144,15 @@ def main():
     seen={}
     replay=ReplayGuard()
     image_receiver=ImageReceiver(http_json,key)
-    setup_station=Station(Setup())
+    def guests(on):
+        # The web app owns its settings; the current pairing key opens this one switch.
+        if on is not None and key is None:raise RuntimeError("NFC not paired")
+        answer=(http_json(args.api+"/api/status") if on is None else
+                http_json(args.api+"/api/event-guests",{"on":on},internal_key=key))
+        if on is not None and "event_guests" not in answer:
+            raise RuntimeError(str(answer.get("error","Guest switch failed")))
+        return bool(answer.get("event_guests"))
+    setup_station=Station(Setup(guests))
     if not args.once:
         threading.Thread(target=keep_address,name="address",daemon=True).start()
     bus=None
