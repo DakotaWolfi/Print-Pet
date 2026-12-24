@@ -50,4 +50,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
       - run: pip install Pillow qrcode smbus2 cryptography playwright -r print_station/requirements-preview.txt
       - run: playwright install --with-deps chromium
-      - run: python print_station/tests/browser_${{ matrix.suite }}.py
+      - name: Run browser checks
+        shell: bash
+        run: |
+          set -o pipefail
+          python print_station/tests/browser_${{ matrix.suite }}.py 2>&1 | tee browser.log
+      - name: Summarise failure
+        if: failure()
+        run: |
+          detail=$(grep -v 'HTTP/1.1"' browser.log | tail -n 30 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=browser_${{ matrix.suite }}::$detail"
