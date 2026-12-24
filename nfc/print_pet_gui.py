@@ -18,6 +18,7 @@ from PIL import Image, ImageOps, ImageTk
 from pathlib import Path as _Path
 sys.path.insert(0,str(_Path(__file__).resolve().parents[1]/"print_station"))
 from mailbox_protocol import pack
+import pt35_wifi
 
 HERE=Path(__file__).resolve().parent
 CLI=HERE/"print_pet_mailbox.py"
@@ -25,6 +26,72 @@ DEFAULT_UID=os.environ.get("PRINT_PET_UID","E00226003269825F").upper()
 SECURITY=(("password","Password (WPA2 / WPA3)"),("open","Open, no password"),
           ("enterprise","User + password (congress)"))
 UID_RE=re.compile(r"^[0-9A-F]{16}$")
+
+class LinkBox(tk.Frame):
+    """Covers the page during a setup exchange: looks for the tag, tests it, sends, reports."""
+    def __init__(self,app,title,cancel):
+        super().__init__(app,bg=app.panel,highlightthickness=2,highlightbackground=app.accent,padx=22,pady=16)
+        self.app=app
+        self.state="busy"
+        self.angle=0
+        self.columnconfigure(1,weight=1)
+        self.rowconfigure(1,weight=1)
+        def label(size,weight="normal",ink=app.ink):
+            return tk.Label(self,bg=app.panel,fg=ink,font=("DejaVu Sans",size,weight),
+                            justify="left",anchor="w",wraplength=470)
+        self.icon=tk.Canvas(self,width=84,height=84,bg=app.panel,highlightthickness=0)
+        self.icon.grid(row=0,column=0,rowspan=2,padx=(0,20))
+        self.head=label(17,"bold")
+        self.head.configure(text=title)
+        self.head.grid(row=0,column=1,sticky="ew")
+        self.text=label(13,ink=app.muted)
+        self.text.grid(row=1,column=1,sticky="new",pady=(8,0))
+        self.dots=tk.Canvas(self,width=200,height=30,bg=app.panel,highlightthickness=0)
+        self.dots.grid(row=2,column=1,sticky="w",pady=6)
+        self.bar=ttk.Progressbar(self,maximum=100)
+        self.bar.grid(row=3,column=0,columnspan=2,sticky="ew",pady=(4,12))
+        self.button=ttk.Button(self,text="Cancel",command=cancel)
+        self.button.grid(row=4,column=0,columnspan=2,sticky="ew")
+        self.place(relx=.5,rely=.47,anchor="center",width=640,height=310)
+        self.lift()
+        self.button.focus_set()
+        self.after(50,self._grab)
+        self.tests(0)
+        self._spin()
+
+    def _grab(self):
+        try:self.grab_set()
+        except tk.TclError:self.after(100,self._grab)
+
+    def _spin(self):
+        if self.state!="busy":return
+        self.icon.delete("all")
+        self.icon.create_oval(10,10,74,74,outline=self.app.bg,width=9)
+        self.icon.create_arc(10,10,74,74,start=self.angle,extent=100,style="arc",outline=self.app.accent,width=9)
+        self.angle=(self.angle-14)%360
+        self.after(40,self._spin)
+
+    def say(self,text):
+        self.text.configure(text=text)
+
+    def tests(self,good,of=5):
+        self.dots.delete("all")
+        for index in range(of):
+            self.dots.create_oval(4+34*index,4,26+34*index,26,width=2,outline=self.app.accent,
+                                  fill=self.app.accent if index<good else self.app.panel)
+
+    def finish(self,good,title,text):
+        self.state="good" if good else "bad"
+        self.icon.delete("all")
+        ink=self.app.accent if good else "#ff8d7a"
+        self.icon.create_oval(10,10,74,74,outline=ink,width=6)
+        lines=[(26,44,38,56,59,30)] if good else [(29,29,55,55),(55,29,29,55)]
+        for points in lines:
+            self.icon.create_line(*points,fill=ink,width=8,capstyle="round",joinstyle="round")
+        if good:self.bar["value"]=100
+        self.head.configure(text=title)
+        self.say(text)
+        self.button.configure(text="Close")
 
 class PrintPetApp(tk.Tk):
     def __init__(self):
@@ -57,6 +124,15 @@ class PrintPetApp(tk.Tk):
         self.show_password=tk.BooleanVar(value=False)
         self.guests=tk.BooleanVar(value=False)
         self.guests_known=False
+        self.guests_changed=False
+        self.searching=False
+        self.box=None
+        self.proc=None
+        self.step=""
+        self.hint=""
+        self.cancelled=False
+        self.filled=""
+        self.last_line=""
         self.found={}
         self.events=queue.Queue()
         self.busy=False
@@ -64,7 +140,7 @@ class PrintPetApp(tk.Tk):
         self._photo=None
         self._build()
         self.after(100,self._poll)
-        self.bind("<Escape>",lambda e:self._close())
+        self.bind("<Escape>",lambda e:self._box_button() if self.box else self._close())
         self.bind("<Prior>",lambda e:self._switch_tab(-1))
         self.bind("<Next>",lambda e:self._switch_tab(1))
         self.bind("<Control-Tab>",lambda e:self._switch_tab(1))
@@ -111,6 +187,7 @@ class PrintPetApp(tk.Tk):
                   foreground=[("selected","#0c241c")])
 
     def _switch_tab(self,direction):
+        if self.box:return "break"
         tabs=self.tabs.tabs()
         current=self.tabs.index(self.tabs.select())
         self.tabs.select((current+direction)%len(tabs))
@@ -129,6 +206,8 @@ class PrintPetApp(tk.Tk):
         notebook.add(pictures,text="Picture")
         notebook.add(setup,text="Setup")
         self._build_setup(setup)
+        notebook.bind("<<NotebookTabChanged>>",lambda e:self._search()
+                      if notebook.select()==str(setup) and not self.found else None)
         for tab in (status,tickets,pictures):
             tab.columnconfigure(1,weight=1)
 
@@ -185,12 +264,12 @@ class PrintPetApp(tk.Tk):
         ttk.Label(page,textvariable=self.network,style="Muted.TLabel",wraplength=560).grid(
             row=0,column=0,columnspan=4,sticky="w",pady=3)
         ttk.Button(page,text="Read",style="Small.TButton",
-                   command=lambda:self._setup({"do":"info"})).grid(row=0,column=4,sticky="ew",pady=3)
+                   command=lambda:self._setup("Read Print Pet's Wi-Fi",{"do":"info"})).grid(row=0,column=4,sticky="ew",pady=3)
         self.ssid_box=ttk.Combobox(page,textvariable=self.ssid)
         self.ssid_box.bind("<<ComboboxSelected>>",self._network_chosen)
         row(1,"Wi-Fi name",self.ssid_box,span=3)
         ttk.Button(page,text="Search",style="Small.TButton",
-                   command=lambda:self._setup({"do":"scan"})).grid(row=1,column=4,sticky="ew",pady=3)
+                   command=lambda:self._search(True)).grid(row=1,column=4,sticky="ew",pady=3)
         kind=ttk.Combobox(page,textvariable=self.security,state="readonly",values=[label for _,label in SECURITY])
         kind.bind("<<ComboboxSelected>>",lambda e:self._security_changed())
         row(2,"Security",kind,span=3)
@@ -205,16 +284,40 @@ class PrintPetApp(tk.Tk):
         ttk.Button(page,text="Connect Print Pet to this Wi-Fi",style="Accent.TButton",
                    command=self._connect).grid(row=5,column=0,columnspan=5,sticky="ew",pady=(6,0))
         ttk.Checkbutton(page,text="Let people on this Wi-Fi print, with the code from the display",
-                        variable=self.guests,command=self._toggle_guests).grid(
-                            row=6,column=0,columnspan=5,sticky="w",pady=(8,0))
+                        variable=self.guests,command=self._guests_clicked).grid(
+                            row=6,column=0,columnspan=4,sticky="w",pady=(8,0))
+        ttk.Button(page,text="Send",style="Small.TButton",command=lambda:self._setup(
+            "Guest printing "+("on" if self.guests.get() else "off"),self._guest_wish())).grid(
+                row=6,column=4,sticky="ew",pady=(8,0))
         self._security_changed()
 
-    def _toggle_guests(self):
-        busy=self.busy
-        if not busy:
-            self._setup({"do":"guests","on":self.guests.get()})
-        if busy or not self.busy:       # not sent
-            self.guests.set(self.guests_known)
+    def _guests_clicked(self):
+        self.guests_changed=True        # goes along with the next Connect, or alone with Send
+
+    def _guest_wish(self):
+        return {"do":"guests","on":self.guests.get()}
+
+    def _search(self,unfold=False):
+        """With the PT35's own Wi-Fi: no tag, and nothing on the air to the Print Pet."""
+        if self.searching:return
+        self.searching=True
+        self.state.set("PT35 is searching for Wi-Fi…")
+        def work():
+            try:self.events.put(("networks",pt35_wifi.networks(),unfold))
+            except Exception as exc:self.events.put(("networks",str(exc) or "no answer",unfold))
+        threading.Thread(target=work,daemon=True).start()
+
+    def _networks_found(self,networks,unfold):
+        self.searching=False
+        if isinstance(networks,str):
+            self.state.set("PT35 cannot search ("+networks[:70]+"). Type the name instead.")
+            return
+        self.found={ssid:kind for ssid,_,kind in networks}
+        self.ssid_box.configure(values=list(self.found))
+        self.state.set(f"PT35 found {len(self.found)} Wi-Fi. Choose one from the list."
+                       if self.found else "PT35 found no Wi-Fi")
+        if unfold and self.found and not self.box:
+            self.tk.call("ttk::combobox::Post",self.ssid_box)
 
     def _kind(self):
         return next(kind for kind,label in SECURITY if label==self.security.get())
@@ -226,10 +329,29 @@ class PrintPetApp(tk.Tk):
             entry.configure(state="normal" if kind=="enterprise" else "disabled")
 
     def _network_chosen(self,_event=None):
-        kind=self.found.get(self.ssid.get())
-        if kind:
-            self.security.set(dict(SECURITY)[kind])
-            self._security_changed()
+        ssid=self.ssid.get()
+        kind=self.found.get(ssid)
+        if not kind:return
+        self.security.set(dict(SECURITY)[kind])
+        self._security_changed()
+        # On the congress any user and password will do; its own name is the custom.
+        guess=ssid if kind=="enterprise" and re.fullmatch(r"\d\dC3",ssid) else ""
+        self.wifi_user.set(guess)
+        self.wifi_password.set(guess)
+        self.filled=guess
+        self.state.set("Chosen: "+ssid)
+        def work():
+            try:self.events.put(("saved",ssid,pt35_wifi.saved(ssid,kind)))
+            except Exception:pass       # then it has to be typed
+        threading.Thread(target=work,daemon=True).start()
+
+    def _saved_found(self,ssid,known):
+        if self.ssid.get()!=ssid or self.wifi_password.get()!=self.filled or not known.get("password"):
+            return
+        self.wifi_password.set(known["password"])
+        if known.get("user"):self.wifi_user.set(known["user"])
+        if known.get("server"):self.wifi_server.set(known["server"])
+        self.state.set("Password filled in: this PT35 knows the Wi-Fi")
 
     def _connect(self):
         kind=self._kind()
@@ -248,28 +370,90 @@ class PrintPetApp(tk.Tk):
             if not (wish["user"] and wish["password"] and wish["server"]):
                 messagebox.showerror("Wi-Fi","This Wi-Fi needs user, password and server",parent=self)
                 return
-        if messagebox.askyesno("Change Wi-Fi",
-                f"Connect Print Pet to “{wish['ssid']}”?\n\nKeep PT35 on the tag. If it does not work, "
-                "Print Pet returns to the Wi-Fi it has now.",parent=self):
-            self._setup(wish)
+        # The guest switch first: afterwards the PT35 may leave the tag.
+        self._setup(f"Connect to “{wish['ssid']}”",*([self._guest_wish()] if self.guests_changed else []),wish)
 
-    def _setup(self,wish):
-        self._run("setup",json.dumps(wish)+"\n")
+    def _setup(self,title,*wishes):
+        if self.busy or self.box:return
+        self.step=""
+        self.last_line=""
+        self.result=None
+        self._run("setup",json.dumps(wishes)+"\n")
+        if self.busy:
+            self.box=LinkBox(self,title,self._box_button)
+            self.box.say("Starting the NFC reader…")
+
+    def _box_button(self):
+        """Cancel while it runs, Close afterwards."""
+        if self.box.state=="busy":
+            self.cancelled=True
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+            text={"":"Nothing was sent.","search":"Nothing was sent.","test":"Nothing was sent.",
+                  "wait":"Print Pet has the settings and carries on by itself. Press Read to see the result."}.get(
+                      self.step,"Stopped while sending. Press Read to see what Print Pet has now.")
+            self.box.finish(self.step=="wait","Sent" if self.step=="wait" else "Cancelled",text)
+            return
+        self.box.grab_release()
+        self.box.destroy()
+        self.box=None
+
+    def _box_done(self,code):
+        """The helper has ended."""
+        if not self.box or self.box.state!="busy":return
+        answer=self.result or {}
+        if code==0 and answer and "error" not in answer:
+            if answer.get("connected"):
+                text=(answer.get("ssid") or "")+"\nAddress: "+(answer.get("ip") or "none")
+                self.box.finish(True,"Print Pet is connected",text)
+            elif answer.get("job",{}).get("name")=="wifi" and answer["job"]["state"]!="done":
+                # Read after leaving the tag early: how did the last Connect end?
+                running=answer["job"]["state"]=="running"
+                self.box.finish(running,"Print Pet is still connecting" if running else "Could not connect",
+                                "Press Read again in a moment." if running else answer["job"].get("why",""))
+            elif "ip" in answer:
+                self.box.finish(True,"Print Pet's Wi-Fi",(answer.get("ssid") or "not connected")
+                                +"\nAddress: "+(answer["ip"] or "none"))
+            else:
+                self.box.finish(True,"Done",self.state.get())
+        else:
+            self.box.finish(False,"That did not work",
+                            answer.get("error") or self.last_line.split("error: ")[-1][:200] or "NFC error, see log")
+
+    def _setup_step(self,answer):
+        box=self.box if self.box and self.box.state=="busy" else None
+        if "contact" in answer:
+            if box:box.say(self.hint if answer["contact"] else "Contact lost. Hold the PT35 on the tag again, it carries on.")
+            return
+        step=self.step=answer["step"]
+        self.hint={"search":"Contact lost, searching again…\nHold the PT35 on the Print Pet's tag." if answer.get("lost")
+                       else "Searching for Print Pet…\nHold the PT35 on its tag.",
+                   "test":"Found it. Testing the connection, hold still…",
+                   "send":"Connection is good. Sending, hold still…",
+                   "wait":"Print Pet has the settings and is connecting now.\n"
+                       "Stay on the tag to see the result, or press Close."}[step]
+        self.state.set(self.hint.splitlines()[0])
+        if not box:return
+        box.say(self.hint)
+        if step=="search":box.tests(0)
+        if step=="test":box.tests(answer["good"],answer["of"])
+        if step=="send":box.bar["value"]=100*answer["done"]/answer["of"]
+        if step=="wait":box.button.configure(text="Close")
 
     def _setup_answer(self,answer):
+        if "step" in answer or "contact" in answer:
+            self._setup_step(answer)
+            return
+        self.result=answer
         if "error" in answer:
             self.state.set(answer["error"])
             return
-        if "progress" in answer:
-            self.state.set(answer["progress"])
-        if "networks" in answer:
-            self.found={ssid:kind for ssid,_,kind in answer["networks"]}
-            self.ssid_box.configure(values=list(self.found))
-            self.state.set(f"{len(self.found)} Wi-Fi found — open the list to choose")
         if "guests" in answer:
             self.guests_known=bool(answer["guests"])
+            self.guests_changed=False
+            self.guests.set(self.guests_known)
             self.state.set("People on this Wi-Fi may print with the code" if self.guests_known
-                           else "Guest printing is off for this Wi-Fi")
+                           else "Guest printing is off")
         if "ip" in answer:
             self.network.set("Print Pet's Wi-Fi: "+(answer.get("ssid") or "none")
                              +"  ·  "+(answer["ip"] or "no address"))
@@ -338,6 +522,8 @@ class PrintPetApp(tk.Tk):
                 return
             cmd.append("--confirm")
         self.busy=True
+        self.proc=None
+        self.cancelled=False
         self.action=action
         self.state.set("Communicating over NFC…")
         def work():
@@ -345,6 +531,8 @@ class PrintPetApp(tk.Tk):
                 proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                       stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
                                       text=True,encoding="utf-8",bufsize=1)
+                self.proc=proc
+                if self.cancelled:proc.terminate()
                 if stdin:
                     proc.stdin.write(stdin)
                     proc.stdin.close()
@@ -369,6 +557,7 @@ class PrintPetApp(tk.Tk):
                         try:self._setup_answer(json.loads(line[6:]))
                         except (ValueError,TypeError,KeyError):self._append(line)
                     elif line.strip():
+                        self.last_line=line.strip()
                         self._append(line)
                     if line.startswith("Image NFC "):
                         self.state.set(line.strip())
@@ -397,10 +586,14 @@ class PrintPetApp(tk.Tk):
                                     message=str(status.get("message","Accepted by Print Pet"))
                                     self.state.set("Paired — owner NFC ready" if "paired" in message.lower() else message)
                         except (ValueError,SyntaxError):pass
+                elif event[0]=="networks":
+                    self._networks_found(*event[1:])
+                elif event[0]=="saved":
+                    self._saved_found(*event[1:])
                 elif event[0]=="exit":
                     self.busy=False
                     if self.action=="setup":
-                        self.guests.set(self.guests_known)     # what the station really has
+                        self._box_done(event[1])
                         if self.state.get()=="Communicating over NFC…":
                             self.state.set("NFC error — see log")
                     elif event[1]:

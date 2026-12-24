@@ -101,15 +101,15 @@ def active():
     return "", ""
 
 
-def scan():
+def scan(wifi=WIFI, limit=8, rescan="yes"):
     best = {}
-    for line in run("nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", WIFI,
-                    "--rescan", "yes", timeout=30).splitlines():
+    for line in run("nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                    *(["ifname", wifi] if wifi else []), "--rescan", rescan, timeout=30).splitlines():
         ssid, signal, security = (split(line) + ["", "", ""])[:3]
         if ssid and int(signal or 0) > best.get(ssid, (0, ""))[0]:
             kind = "enterprise" if "802.1X" in security else "password" if re.search("W[EP][PA]", security) else "open"
             best[ssid] = int(signal), kind
-    found = sorted(best.items(), key=lambda item: -item[1][0])[:8]
+    found = sorted(best.items(), key=lambda item: -item[1][0])[:limit]
     return [[ssid, signal, kind] for ssid, (signal, kind) in found]
 
 

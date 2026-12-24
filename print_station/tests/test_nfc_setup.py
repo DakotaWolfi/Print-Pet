@@ -19,6 +19,7 @@ for name, members in {"smbus2": ("SMBus", "i2c_msg"), "nfcv_dump": ("Reader", "d
         sys.modules[name] = types.SimpleNamespace(**{member: type(member, (), {}) for member in members})
 import mailbox_host
 import print_pet_mailbox
+import pt35_wifi
 import station_setup
 from mailbox_protocol import pack, unpack
 from setup_link import Client, Station
@@ -81,6 +82,8 @@ class SetupTests(unittest.TestCase):
     def exchange(self, packet, key=KEY):
         """The tag: everything on the air is recorded, every packet passes the size limit."""
         message = unpack(packet)
+        if message["t"] == "status":
+            return {"ok": True, "id": message["id"]}
         reply = pack("reply", message["id"], **self.station.process(message, key))
         self.air += [packet, reply]
         if self.lose:
@@ -91,8 +94,10 @@ class SetupTests(unittest.TestCase):
     def pt35(self, wish, exchange=None, key=KEY):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = print_pet_mailbox.setup(exchange or self.exchange, key, wish, pause=lambda _: time.sleep(.01))
-        return code, [json.loads(line[6:]) for line in out.getvalue().splitlines()]
+            code = print_pet_mailbox.setup(exchange or self.exchange, key, wish if isinstance(wish, list) else [wish], pause=lambda _: time.sleep(.01))
+        said = [json.loads(line[6:]) for line in out.getvalue().splitlines() if line.startswith("SETUP ")]
+        self.steps = [line for line in said if "step" in line or "contact" in line]
+        return code, [line for line in said if line not in self.steps]
 
     def test_connects_and_reports_the_new_address(self):
         code, said = self.pt35(WIFI)
@@ -158,6 +163,69 @@ class SetupTests(unittest.TestCase):
             self.station.process(message, KEY)
         self.assertEqual(len(self.nmcli.calls), before)
 
+    def test_five_good_tests_in_a_row_before_anything_is_sent(self):
+        results = iter([False, False, True, True, False] + [True] * 5)
+        def exchange(packet):
+            if unpack(packet)["t"] == "status" and not next(results):
+                raise TimeoutError("no tag")
+            return self.exchange(packet)
+        self.assertEqual(self.pt35({"do": "info"}, exchange=exchange)[0], 0)
+        steps = [(step["step"], step.get("good")) for step in self.steps]
+        self.assertEqual(steps[:9], [("search", None), ("test", 1), ("test", 2), ("search", None),
+                                     *(("test", good) for good in range(1, 6))])
+        self.assertEqual({step for step, _ in steps[9:]}, {"send"})
+        self.assertIsNone(next(results, None))
+
+    def test_no_tag_changes_nothing(self):
+        def exchange(packet):
+            raise TimeoutError("no tag")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = print_pet_mailbox.setup(exchange, KEY, [WIFI], pause=lambda _: None, search=.05)
+        self.assertEqual(code, 2)
+        self.assertIn("Nothing was changed", out.getvalue())
+
+    def test_contact_lost_while_sending_carries_on(self):
+        calls = []
+        def exchange(packet):
+            calls.append(packet)
+            if 10 < len(calls) < 40:
+                raise TimeoutError("moved away")
+            return self.exchange(packet)
+        code, said = self.pt35(WIFI, exchange=exchange)
+        self.assertEqual((code, said[-1]["connected"]), (0, True))
+        self.assertEqual([step["contact"] for step in self.steps if "contact" in step], [False, True])
+        self.assertEqual(len(list(self.folder.glob("*.nmconnection"))), 1)
+
+    def test_guest_switch_and_wifi_in_one_go(self):
+        order = []
+        self.setup_station.guests = lambda on: order.append((on, self.nmcli.current)) or True
+        code, said = self.pt35([{"do": "guests", "on": True}, WIFI])
+        self.assertEqual((code, said[-1]["connected"]), (0, True))
+        self.assertEqual(order[0], (True, "home"))
+
+    def test_pt35_searches_itself(self):
+        self.assertEqual([entry[0] for entry in pt35_wifi.networks()], ["Den: 5G", "40C3", "40C3-open"])
+        self.assertNotIn("ifname", self.nmcli.calls[-1])
+        self.assertEqual(self.air, [])
+
+    def test_pt35_knows_saved_networks(self):
+        def run(*command, timeout=10):
+            line = " ".join(command)
+            if "NAME,TYPE" in line:
+                return "Den\\: 5G:802-11-wireless\nlo:loopback\ncongress:802-11-wireless\n"
+            name = command[-1]
+            return {("802-11-wireless.ssid", "Den: 5G"): "Den: 5G", ("802-11-wireless.ssid", "congress"): "40C3",
+                    ("802-11-wireless-security.psk", "Den: 5G"): "pass: word ", ("802-1x.identity", "congress"): "wolf",
+                    ("802-1x.password", "congress"): "x",
+                    ("802-1x.altsubject-matches", "congress"): "DNS:radius.c3noc.net"}[command[5], name] + "\n"
+        with patch.object(station_setup, "run", run):
+            self.assertEqual(pt35_wifi.saved("Den: 5G", "password"), {"password": "pass: word "})
+            self.assertEqual(pt35_wifi.saved("40C3", "enterprise"),
+                             {"user": "wolf", "password": "x", "server": "radius.c3noc.net"})
+            self.assertEqual(pt35_wifi.saved("elsewhere", "password"), {})
+            self.assertEqual(pt35_wifi.saved("40C3-open", "open"), {})
+
     def test_guest_switch(self):
         asked = []
         self.setup_station.guests = lambda on: asked.append(on) or bool(on)
@@ -200,7 +268,7 @@ class SetupTests(unittest.TestCase):
             for _ in range(500):
                 if outbox:
                     reply = outbox.pop()
-                    if len(lost) < 5 and packet not in lost:
+                    if len(lost) < 5 and packet not in lost and unpack(packet)["t"] != "status":
                         lost.append(packet)
                         raise TimeoutError("lost")
                     return unpack(reply)

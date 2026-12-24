@@ -15,6 +15,7 @@ import json
 from collections import deque
 from pathlib import Path
 import secrets
+import signal
 import sys
 import time
 
@@ -113,32 +114,74 @@ def transact(reader,uid,packet,timeout=5):
         time.sleep(.09)
     raise TimeoutError("No host response; keep PT35 antenna over Print Pet tag")
 
-def setup(exchange,key,wish,pause=time.sleep):
-    """One request from the Setup page. Prints "SETUP {...}" lines for the GUI."""
+RADIO_ERRORS=(OSError,ValueError,TimeoutError,RuntimeError,IndexError)
+TESTS=5                 # good round trips in a row before anything is sent
+
+def setup(exchange,key,wishes,pause=time.sleep,search=180,patience=60):
+    """The requests of the Setup page in one go. Prints "SETUP {...}" lines for the GUI:
+    first the steps (search, test, send, wait), then what the station answered."""
+    def show(**fields):
+        print("SETUP "+json.dumps(fields),flush=True)
+    def find():
+        """Wait for the tag, then make sure the PT35 lies well."""
+        stop=time.monotonic()+search
+        good=0
+        show(step="search")
+        while good<TESTS:
+            try:
+                exchange(pack("status",secrets.token_hex(4)))
+            except RADIO_ERRORS as exc:
+                if good:
+                    show(step="search",lost=True)
+                good=0
+                if time.monotonic()>stop:
+                    print("Last NFC error:",exc,flush=True)
+                    raise RuntimeError("Print Pet not found. Nothing was changed.") from exc
+                pause(.2)
+                continue
+            good+=1
+            show(step="test",good=good,of=TESTS)
+            pause(.1)
+    waiting=False
     def ask(kind,**fields):
         # The same request ID for retries: the station then repeats its answer
         # instead of doing the work twice.
         packet=pack(kind,secrets.token_hex(4),**fields)
-        for attempt in range(1,5):
+        stop=time.monotonic()+(150 if waiting else patience)
+        failures=0
+        while True:
             try:
-                return exchange(packet)
-            except (OSError,ValueError,TimeoutError,RuntimeError,IndexError) as exc:
-                if attempt==4:
-                    raise RuntimeError("No contact; keep PT35 on the Print Pet tag") from exc
+                reply=exchange(packet)
+            except RADIO_ERRORS as exc:
+                failures+=1
+                if failures==2:
+                    show(contact=False)
+                if time.monotonic()>stop:
+                    raise RuntimeError("Print Pet has the settings, but contact was lost. Press Read to see the result."
+                                       if waiting else "Contact lost while sending. Please try again.") from exc
                 pause(.2)
-    def show(**fields):
-        print("SETUP "+json.dumps(fields),flush=True)
+                continue
+            if failures>1:
+                show(contact=True)
+            return reply
     try:
+        find()
         station=Client(ask,key)
-        answer=station.command({**wish,"at":int(time.time())})
-        job=answer.get("job",{})
-        if wish["do"] in ("scan","wifi"):
-            show(progress="Searching for Wi-Fi…" if wish["do"]=="scan"
-                 else "Print Pet has the settings and is connecting…")
-            stop=time.monotonic()+130
+        for wish in wishes:
+            waiting=False
+            show(step="send",done=0,of=1)
+            answer=station.command({**wish,"at":int(time.time())},
+                                   lambda done,total:show(step="send",done=done,of=total))
+            if wish["do"] not in ("scan","wifi"):
+                show(**answer)
+                continue
+            waiting=True
+            job=answer.get("job",{})
+            show(step="wait")
+            stop=time.monotonic()+150
             while job.get("state")=="running":
                 if time.monotonic()>stop:
-                    raise RuntimeError("Print Pet is still busy; read the network again later")
+                    raise RuntimeError("Print Pet is still busy. Press Read later.")
                 pause(2)
                 job=station.command({"do":"job"})["job"]
             if job.get("state")!="done":
@@ -147,8 +190,6 @@ def setup(exchange,key,wish,pause=time.sleep):
                 show(**station.command({"do":"networks"}))
             else:
                 show(connected=True,**station.command({"do":"info"}))
-        else:
-            show(**answer)
         return 0
     except (OSError,ValueError,RuntimeError,KeyError) as exc:
         show(error=str(exc))
@@ -186,7 +227,9 @@ def main():
         except (OSError,ValueError) as exc:ap.error("NFC owner pairing unavailable: "+str(exc))
     if args.action=="setup":
         # Through stdin: a Wi-Fi password on the command line would show up in "ps".
-        wish=json.loads(sys.stdin.readline())
+        wishes=json.loads(sys.stdin.readline())
+        # "Cancel" in the app: still switch the reader off on the way out.
+        signal.signal(signal.SIGTERM,lambda *_:sys.exit(143))
     ident=secrets.token_hex(4)
     if args.action=="print":
         signed=sign({"v":"FMP1","t":"print","id":ident,"name":args.name,"message":args.message},key)
@@ -199,7 +242,7 @@ def main():
             reader.initialize()
             print("Hold PT35's NFC reader at the Print Pet tag throughout exchange.",flush=True)
             if args.action=="setup":
-                return setup(lambda packet:transact(reader,uid,packet,timeout=8),key,wish)
+                return setup(lambda packet:transact(reader,uid,packet,timeout=8),key,wishes)
             if args.action=="linktest":
                 # No printer commands, no key, and no modification to the tag.
                 # A test transaction is the same status exchange the GUI uses.

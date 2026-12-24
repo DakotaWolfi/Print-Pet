@@ -108,10 +108,11 @@ class Client:
             raise RuntimeError(str(reply.get("error", "Print Pet refused")))
         return reply
 
-    def command(self, request):
+    def command(self, request, progress=lambda done, total: None):
         pieces = seal(self.box, b"C", self.number, request)
         for index, piece in enumerate(pieces):
             self.check(self.ask("set1", s=self.session, i=index, d=piece))
+            progress(index + 1, len(pieces))
         count = self.check(self.ask("set2", s=self.session, n=len(pieces)))["n"]
         if not 1 <= count <= MAX_PIECES:
             raise ValueError("Unexpected answer length")
