@@ -1,0 +1,25 @@
+[Unit]
+Description=FMI Print Pet notices the Collar Pet (Bluetooth, optional)
+# Only an order. Nothing depends on this service, printing least of all.
+After=bluetooth.service fmi-print-station.service
+
+[Service]
+Type=simple
+User=jenna
+WorkingDirectory=/home/jenna/print-pet/print_station
+ExecStart=/usr/bin/python3 /home/jenna/print-pet/print_station/friend.py
+RuntimeDirectory=fmi-print-friend
+Restart=always
+RestartSec=60
+# Printing always comes first.
+Nice=15
+CPUQuota=25%
+MemoryMax=150M
+OOMScoreAdjust=900
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

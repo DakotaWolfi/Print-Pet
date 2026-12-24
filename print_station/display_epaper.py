@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 from epaper_test import Epaper
 import challenge
 from guest_access import authorize_url, guest_url as guest_print_url
+import friend
 from pet_activity import current as pet_activity
 from draft_reaction import current as current_draft
 
@@ -83,6 +84,7 @@ def render(state,rotation=180):
         "web":("social","SOCIAL","WEB VISITOR"),
         "web_print":("startled","EXCITED","WEB RECEIPT"),
         "idle":("happy","HAPPY","HELLO!"),
+        "friend":("social","SOCIAL","HELLO, FRIEND!"),
         "receiving":("curious","CURIOUS","RECEIVING ART"),
         "processing":("listening","CURIOUS","CHECKING ART"),
     }
@@ -142,6 +144,8 @@ def render(state,rotation=180):
             lines=("NFC MAILBOX","LINK ACTIVE")
         elif activity in ("web","web_print"):
             lines=("GUEST PAGE","WEB ACTIVITY")
+        elif activity=="friend" and personality:
+            lines=("COLLAR PET","IS HERE! AWOO")
         else:
             lines=("HI THERE!" if personality else "GUEST PAGE","SCAN QR ->")
         d.text((75,59),lines[0],font=font(9,True),fill=0)
@@ -177,6 +181,9 @@ def snapshot(conf):
         activity = "recovered"
     if printer_state == "ready" and status.get("paper_near_end") is True:
         printer_state = "paper_low"
+    # The visit of the Collar Pet is only shown while nothing else happens.
+    if activity == "idle" and friend.current():
+        activity = "friend"
     try:
         code=challenge.display_code(challenge.get_key()) if conf.get("challenge_enabled") else ""
     except (OSError, ValueError):

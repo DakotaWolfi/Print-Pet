@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.request
 
+import friend
 from pet_activity import current as pet_activity
 
 ROOT = Path(__file__).resolve().parent
@@ -67,6 +68,9 @@ MODES = {
     "error": ("Print error", "heartbeat", "#ff0000"),
     "fault": ("Printer fault", "breathe", "#ff0000"),
     "offline": ("Station not answering", "steady", "#3c1900"),
+    # Only while the station is idle. White stands for the colour of the collar's mood.
+    "friend_hello": ("Collar Pet arrives", "confetti", "#ffffff"),
+    "friend": ("Collar Pet nearby", "wag", "#ffffff"),
 }
 
 
@@ -168,7 +172,7 @@ def settings(conf):
     return result
 
 
-def choose_mode(status, activity):
+def choose_mode(status, activity, collar=None):
     """Pick one mode. status is None while the station web app is unreachable."""
     if status is None:
         return "offline"
@@ -179,7 +183,11 @@ def choose_mode(status, activity):
         return "printing"
     if activity in MODES and activity != "idle":
         return activity
-    return "paper_low" if status.get("paper_near_end") is True else "idle"
+    if status.get("paper_near_end") is True:
+        return "paper_low"
+    if collar:
+        return "friend_hello" if collar["hello"] else "friend"
+    return "idle"
 
 
 def render(effect, colour, seconds, count):
@@ -296,6 +304,7 @@ class Monitor(threading.Thread):
         self.stop = stop
         self.mode = "offline"
         self.preview = None
+        self.collar = None
         self.changed = self.config.stat().st_mtime_ns
         conf = json.loads(self.config.read_text(encoding="utf-8"))
         self.options = settings(conf)
@@ -321,7 +330,8 @@ class Monitor(threading.Thread):
                 status = json.load(response)
         except (OSError, ValueError):
             status = None
-        self.mode = choose_mode(status, pet_activity())
+        self.collar = friend.current()
+        self.mode = choose_mode(status, pet_activity(), self.collar)
 
     def scene(self):
         """(name, look, options) to show right now."""
@@ -330,7 +340,11 @@ class Monitor(threading.Thread):
             return "preview", preview, options
         if not options["enabled"]:
             return "off", look("off", "#000000"), options
-        return mode, options["states"][mode], options
+        shown = options["states"][mode]
+        collar = self.collar
+        if collar and mode.startswith("friend") and shown["colour"] == "#ffffff":
+            shown = {**shown, "colour": friend.COLOURS[collar["mood"]]}
+        return mode, shown, options
 
     def run(self):
         while not self.stop.is_set():
