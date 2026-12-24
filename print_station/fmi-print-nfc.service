@@ -7,8 +7,8 @@ ConditionPathExists=/dev/i2c-0
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/jenna/pt35/print_station
-ExecStart=/usr/bin/python3 /home/jenna/pt35/print_station/mailbox_host.py --bus 0
+WorkingDirectory=/home/jenna/print-pet/print_station
+ExecStart=/usr/bin/python3 /home/jenna/print-pet/print_station/mailbox_host.py --bus 0
 Restart=on-failure
 RestartSec=3
 UMask=0077

@@ -17,7 +17,7 @@ Working on the station since 24 December 2026.
 ## Install
 
 ```bash
-cd ~/pt35/print_station
+cd ~/print-pet/print_station
 sudo bash install_leds.sh
 sudo poweroff
 ```

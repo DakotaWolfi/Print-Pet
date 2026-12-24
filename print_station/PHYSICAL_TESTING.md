@@ -61,7 +61,7 @@ Follow the existing [backup and deployment procedure](CREATIVE_RECEIPTS.md#deplo
 For optional HEIC support, supply the matching platform wheels to the station and use its existing station Python environment. ARM64 wheels were checked for Python 3.13 on the development host. If the station is offline, add `--no-index --find-links /path/to/wheels`.
 
 ```bash
-cd /home/jenna/pt35/print_station
+cd /home/jenna/print-pet/print_station
 .venv/bin/pip install --only-binary=:all: --target .venv/heif -r requirements-heif.txt
 ```
 

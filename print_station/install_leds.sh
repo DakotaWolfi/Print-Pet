@@ -4,7 +4,7 @@ set -euo pipefail
 test "$(id -u)" = 0 || { echo "Run: sudo bash install_leds.sh"; exit 1; }
 # LED_ROOT is only set by the installer test.
 ROOT=${LED_ROOT:-}
-APP=$ROOT/home/jenna/pt35/print_station
+APP=$ROOT/home/jenna/print-pet/print_station
 BOOT=$ROOT/boot
 ENV=$BOOT/orangepiEnv.txt
 TREE=$ROOT/proc/device-tree

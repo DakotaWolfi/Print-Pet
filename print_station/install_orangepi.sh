@@ -2,7 +2,7 @@
 # FMI Print Station for Orange Pi Zero 3W. Run once with sudo.
 set -euo pipefail
 test "$(id -u)" = 0 || { echo "Run: sudo bash install_orangepi.sh"; exit 1; }
-APP=/home/jenna/pt35/print_station
+APP=/home/jenna/print-pet/print_station
 test -f "$APP/app.py" || { echo "App missing at $APP"; exit 1; }
 apt-get install -y python3-pil python3-qrcode python3-libgpiod python3-spidev python3-venv fonts-dejavu-core git
 runuser -u jenna -- /usr/bin/python3 -m venv "$APP/.venv"
@@ -19,8 +19,8 @@ Wants=network-online.target
 Type=simple
 User=jenna
 Group=jenna
-WorkingDirectory=/home/jenna/pt35/print_station
-ExecStart=/usr/bin/python3 /home/jenna/pt35/print_station/app.py
+WorkingDirectory=/home/jenna/print-pet/print_station
+ExecStart=/usr/bin/python3 /home/jenna/print-pet/print_station/app.py
 Restart=on-failure
 RestartSec=3
 UMask=0077
@@ -38,8 +38,8 @@ Wants=fmi-print-station.service
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/jenna/pt35/print_station
-ExecStart=/usr/bin/python3 /home/jenna/pt35/print_station/display_epaper.py
+WorkingDirectory=/home/jenna/print-pet/print_station
+ExecStart=/usr/bin/python3 /home/jenna/print-pet/print_station/display_epaper.py
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
@@ -58,8 +58,8 @@ Type=oneshot
 User=jenna
 Group=jenna
 Environment=HOME=/home/jenna
-WorkingDirectory=/home/jenna/pt35
-ExecStart=/bin/bash /home/jenna/pt35/print_station/auto_update.sh
+WorkingDirectory=/home/jenna/print-pet
+ExecStart=/bin/bash /home/jenna/print-pet/print_station/auto_update.sh
 NoNewPrivileges=true
 EOF
 cat > /etc/systemd/system/fmi-print-update.timer <<'EOF'

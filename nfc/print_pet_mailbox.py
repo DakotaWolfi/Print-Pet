@@ -22,6 +22,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"print_station"))
 from mailbox_protocol import pack,unpack
 from mailbox_auth import read_key,sign,PT35_KEY
 
+# The ST25R3916 reader modules belong to the PT35 and stay in its repository.
+sys.path.append(os.environ.get("PT35_NFC",str(Path.home()/"pt35/nfc")))
 from smbus2 import SMBus
 from nfcv_dump import Reader, decode_response
 from nfcv_scan import encode_vcd

@@ -181,7 +181,7 @@ class PrintPetApp(tk.Tk):
         if action=="pair":
             if not messagebox.askyesno("One-time NFC owner pairing",
                 "Arm pairing on Print Pet over SSH first:\n"
-                "python3 ~/pt35/print_station/nfc_pairing.py arm\n\n"
+                "python3 ~/print-pet/print_station/nfc_pairing.py arm\n\n"
                 "Then keep PT35 aligned with the tag for BOTH pairing steps.\n"
                 "This will replace any previous PT35 owner key.",parent=self):
                 return

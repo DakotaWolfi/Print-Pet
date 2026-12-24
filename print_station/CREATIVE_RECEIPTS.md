@@ -60,12 +60,12 @@ An administrator can issue or revoke passes in **Settings → Temporary print pa
 
 ## Deploy to the existing Zero 3W
 
-Deploy manually after review. The commands below assume the existing checkout at `/home/jenna/pt35` and the service user `jenna`.
+Deploy manually after review. The commands below assume the existing checkout at `/home/jenna/print-pet` and the service user `jenna`.
 
 1. Record the current commit and check for local edits. Pause the update timer while reviewing the feature branch.
 
    ```bash
-   cd /home/jenna/pt35
+   cd /home/jenna/print-pet
    git status --short
    git rev-parse HEAD
    sudo systemctl stop fmi-print-update.timer
@@ -88,8 +88,8 @@ Deploy manually after review. The commands below assume the existing checkout at
 3. Fetch and check out the reviewed revision. Keep `config.json`, the history database, pairing state, local assets, Caddy and the installed units in place. Install the pinned preview package for the existing system-Python service. Trixie Python 3.13 and ARM64 wheels are supported. For a device without internet access, bring the wheel from a connected machine and use `pip install --no-index --find-links /path/to/wheels` with the same requirements.
 
    ```bash
-   git fetch origin feature/print-pet-creative-receipts
-   git switch -c feature/print-pet-creative-receipts --track origin/feature/print-pet-creative-receipts
+   git fetch origin main
+   git switch main && git merge --ff-only origin/main
    sudo apt-get install python3-venv python3-pil python3-qrcode
    /usr/bin/python3 -m venv print_station/.venv
    print_station/.venv/bin/pip install --only-binary=:all: --target print_station/.venv/preview -r print_station/requirements-preview.txt

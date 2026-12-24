@@ -252,7 +252,7 @@ class OverlayTests(unittest.TestCase):
     def test_installer_on_a_fake_pi(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         source = Path(led_strip.__file__).parent
-        station = root / "home/jenna/pt35/print_station"
+        station = root / "home/jenna/print-pet/print_station"
         for folder in (station, root / "boot/dtb/allwinner", root / "bin",
                        root / "proc/device-tree", root / "etc/systemd/system", root / "etc/rsyslog.d"):
             folder.mkdir(parents=True)

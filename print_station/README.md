@@ -277,7 +277,7 @@ can be too brief to catch visually. LEDs would need their own controller.
 Enable the challenge locally (config.json is private and not tracked):
 
 ```bash
-cd ~/pt35/print_station
+cd ~/print-pet/print_station
 python3 - <<'PY'
 import json
 from pathlib import Path
@@ -316,7 +316,7 @@ writes only ST25DV user memory at 0x53.
 For an initial read-only NDEF preview (no tag or config edits):
 
 ```bash
-cd ~/pt35/print_station
+cd ~/print-pet/print_station
 sudo python3 setup_nfc_guest.py --bus 0
 ```
 
@@ -401,10 +401,10 @@ configuration change, not a recurring service operation. See ST AN4910.
 ### Print Pet picture GUI and original PT35 R menu
 
 PT35 can stage the independent graphical app without changing its R launcher:
-`bash ~/pt35/scripts/install_print_pet_gui.sh` after fetching
+`bash ~/print-pet/scripts/install_print_pet_gui.sh` after fetching
 `nfc/print_pet_gui.py`, `nfc/print_pet_mailbox.py`,
 `print_station/mailbox_protocol.py`, and the install script from the
-feature branch. Launch with `~/.local/bin/pt35-print-pet`.
+repository. Launch with `~/.local/bin/pt35-print-pet`.
 
 The 800x480 GUI has Status, Text receipt and Picture tabs. Image prints
 are compressed to a monochrome 160x120 PNG (<=7680 bytes) and sent as
@@ -417,8 +417,8 @@ means the sender must not auto-retry printing.
 
 The PT35 R button runs `~/.local/bin/pt35-nfc-menu` -> `pt35-launcher`,
 which starts `~/pt35-nfc-bench/tools/pt35_launcher.py`. Its canonical
-source is the `work/pt35-nfc` branch, and the updated launcher is also
-present in `feature/fmi-print-station`. The six tiles now replace LED Test
+source is the `work/pt35-nfc` branch of the PT35 repository, and the updated launcher is also
+present in its `feature/print-pet-leds` branch. The six tiles now replace LED Test
 with Print Pet, replace LRA Test with Diagnostics, and retain the original
 LED and LRA test pages underneath Diagnostics. The standalone GUI installer
 intentionally does not touch the launcher wrappers.
@@ -449,11 +449,11 @@ On **Print Pet** as the normal owner (no sudo), prepare the owner-readable
 private directory and start the updated API and NFC mailbox host:
 
 ```bash
-cd ~/pt35
+cd ~/print-pet
 git pull --ff-only
-install -d -m 700 ~/pt35/print_station/.private
+install -d -m 700 ~/print-pet/print_station/.private
 sudo systemctl restart fmi-print-station fmi-print-display
-cd ~/pt35/print_station
+cd ~/print-pet/print_station
 sudo /usr/bin/python3 mailbox_host.py --bus 0
 ```
 
@@ -462,7 +462,7 @@ starting two processes. Keep the host running in a separate terminal.
 On Print Pet **over SSH**, arm a single pairing window:
 
 ```bash
-cd ~/pt35/print_station
+cd ~/print-pet/print_station
 /usr/bin/python3 nfc_pairing.py arm --seconds 90
 ```
 
@@ -507,7 +507,7 @@ Restart the printer API and e-paper service, and preview without writing
 to the physical display using:
 
 ```bash
-cd ~/pt35/print_station
+cd ~/print-pet/print_station
 /usr/bin/python3 display_epaper.py --preview
 ```
 
@@ -520,7 +520,7 @@ To install the optional **boot-start NFC mailbox service** (stop any
 manually launched mailbox_host.py instance first):
 
 ```bash
-cd ~/pt35
+cd ~/print-pet
 sudo install -m 0644 print_station/fmi-print-nfc.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now fmi-print-nfc
@@ -541,7 +541,7 @@ SNR or ST25R3916 RSSI**, and should be interpreted accordingly.
 CLI alternative on PT35:
 
 ```bash
-cd ~/pt35
+cd ~/print-pet
 /usr/bin/python3 nfc/print_pet_mailbox.py linktest --uid E00226003269825F --samples 40
 ```
 
@@ -590,12 +590,12 @@ The PT35 Print Pet Tk interface now follows the installed PT35
 `nfc_touch` dark colors: navy backgrounds, mint accent buttons,
 larger touch targets, and a live NFC quality bar. PgUp/PgDn and Ctrl+Tab
 switch between Status, Text, and Picture. To update PT35 client scripts,
-fetch `feature/fmi-print-station` and restore
+fetch `main` and restore
 `nfc/print_pet_gui.py`, `nfc/print_pet_mailbox.py`, and matching
 `print_station/mailbox_protocol.py`. Printer service and display Python
 sources must instead be updated on the **Print Pet Orange Pi**.
 
-On Print Pet, ensure `~/pt35/print_station/.private` is accessible
+On Print Pet, ensure `~/print-pet/print_station/.private` is accessible
 to the `jenna` HTTP service user (typically mode 0700, owner jenna).
 Restart `fmi-print-station`, `fmi-print-display`, and (if installed)
 `fmi-print-nfc` after updating. To preview the actual renderer:
@@ -661,7 +661,7 @@ model backend can replace it after actual hardware bring-up.
 Test on the Orange Pi:
 
 ```bash
-cd ~/pt35/print_station
+cd ~/print-pet/print_station
 /usr/bin/python3 -m unittest discover -s tests -v
 sudo systemctl restart fmi-print-station fmi-print-display
 ```

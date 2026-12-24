@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
-cd /home/jenna/pt35
+cd /home/jenna/print-pet
 test "$(id -un)" = jenna || { echo 'Updater must run as jenna'; exit 1; }
-test "$(git branch --show-current)" = feature/fmi-print-station || { echo 'Unexpected branch'; exit 1; }
+test "$(git branch --show-current)" = main || { echo 'Unexpected branch'; exit 1; }
 test -z "$(git status --porcelain --untracked-files=no)" || { echo 'Tracked files changed, skipping'; exit 1; }
-git fetch --quiet --no-tags origin feature/fmi-print-station
+git fetch --quiet --no-tags origin main
 old=$(git rev-parse HEAD)
-new=$(git rev-parse origin/feature/fmi-print-station)
+new=$(git rev-parse origin/main)
 test "$old" != "$new" || { echo 'Already current'; exit 0; }
 git merge-base --is-ancestor "$old" "$new" || { echo 'Non-fast-forward, skipping'; exit 1; }
 if ! git diff --quiet "$old" "$new" -- 'print_station/requirements*.txt' print_station/install_orangepi.sh; then

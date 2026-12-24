@@ -7,8 +7,8 @@ PartOf=fmi-print-station.service
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/jenna/pt35/print_station
-ExecStart=/usr/bin/python3 /home/jenna/pt35/print_station/led_strip.py
+WorkingDirectory=/home/jenna/print-pet/print_station
+ExecStart=/usr/bin/python3 /home/jenna/print-pet/print_station/led_strip.py
 Restart=on-failure
 RestartSec=30
 NoNewPrivileges=true

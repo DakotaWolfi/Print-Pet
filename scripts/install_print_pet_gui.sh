@@ -2,7 +2,7 @@
 # Install standalone PT35 Print Pet GUI without changing existing R launcher.
 set -Eeuo pipefail
 [[ $EUID -ne 0 ]] || { echo "Run as desktop user, not sudo"; exit 1; }
-REPO="$HOME/pt35"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [[ -f "$REPO/nfc/print_pet_gui.py" && -f "$REPO/nfc/print_pet_mailbox.py" ]] || {
   echo "Fetch the Print Pet GUI and mailbox scripts first"; exit 1;
 }
