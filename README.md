@@ -10,6 +10,18 @@ A receipt printer kiosk with a personality: guests print fines, texts, pictures 
 
 `nfc/` and `scripts/` hold the client for the PT35 handheld. It needs the reader modules `nfcv_scan.py` and `nfcv_dump.py` from the [PT35 repository](https://github.com/DakotaWolfi/pt35), expected in `~/pt35/nfc` (or set `PT35_NFC`).
 
+### New Wi-Fi from the PT35
+
+The **Setup** tab of the PT35 app puts the station on another Wi-Fi over NFC, so it needs no network and no keyboard on the station. Hold the PT35 on the tag, press *Search*, choose the network, type the password and press *Connect*.
+
+- Only the paired PT35 can do this. The password is encrypted with the pairing key and is never on a command line.
+- If the new Wi-Fi does not work, the station returns to the one it had. Known networks stay saved.
+- For networks with user and password (EAP-TTLS/PAP, as on the Chaos Communication Congress) the server name is checked, so a fake access point does not get the password.
+- Without network time, the station takes the time from the PT35.
+- The HTTPS admin page (`https://<address> {` in `/etc/caddy/Caddyfile`) follows the station's address. The first version is kept as `Caddyfile.before-nfc-setup`.
+
+On the PT35: clone this repository to `~/print-pet`, then run `bash ~/print-pet/scripts/install_print_pet_gui.sh`.
+
 ## On the station
 
 The checkout is `/home/jenna/print-pet`. `main` is what the station should run: it checks for updates every 30 minutes, and only while `main` is checked out. Try new things on a branch.

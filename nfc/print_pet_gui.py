@@ -4,6 +4,7 @@
 Calls the proven ST25R3916 CLI in a subprocess. Only one RF request may be
 active at a time; this avoids collisions with the PT35 NFC scanner. No Wi-Fi.
 """
+import json
 import os
 import queue
 import re
@@ -21,6 +22,8 @@ from mailbox_protocol import pack
 HERE=Path(__file__).resolve().parent
 CLI=HERE/"print_pet_mailbox.py"
 DEFAULT_UID=os.environ.get("PRINT_PET_UID","E00226003269825F").upper()
+SECURITY=(("password","Password (WPA2 / WPA3)"),("open","Open, no password"),
+          ("enterprise","User + password (congress)"))
 UID_RE=re.compile(r"^[0-9A-F]{16}$")
 
 class PrintPetApp(tk.Tk):
@@ -45,6 +48,14 @@ class PrintPetApp(tk.Tk):
         self.report=tk.StringVar(value="Printer: unknown | Queue: — | Printed: —")
         self.link_label=tk.StringVar(value="NFC quality: not tested")
         self.link_quality=tk.IntVar(value=0)
+        self.network=tk.StringVar(value="Print Pet's Wi-Fi: not read yet")
+        self.ssid=tk.StringVar()
+        self.security=tk.StringVar(value=SECURITY[0][1])
+        self.wifi_user=tk.StringVar()
+        self.wifi_password=tk.StringVar()
+        self.wifi_server=tk.StringVar(value="radius.c3noc.net")
+        self.show_password=tk.BooleanVar(value=False)
+        self.found={}
         self.events=queue.Queue()
         self.busy=False
         self.current=None
@@ -75,6 +86,16 @@ class PrintPetApp(tk.Tk):
                         foreground="#0c241c",padding=(14,14))
         style.map("Accent.TButton",
                   background=[("pressed","#a3f3d4"),("active","#a3f3d4")])
+        style.configure("Small.TButton",padding=(10,8))
+        for name in ("TCombobox","TCheckbutton"):
+            style.configure(name,background=self.bg,foreground=self.ink,fieldbackground=self.panel,
+                            arrowcolor=self.ink,insertcolor=self.ink,padding=(10,8))
+        style.map("TCombobox",fieldbackground=[("readonly",self.panel)],foreground=[("readonly",self.ink)])
+        style.map("TCheckbutton",background=[("active",self.bg)],indicatorcolor=[("selected",self.accent)])
+        style.map("TEntry",fieldbackground=[("disabled",self.bg)],foreground=[("disabled","#5c6f82")])
+        self.option_add("*TCombobox*Listbox.background",self.panel)
+        self.option_add("*TCombobox*Listbox.foreground",self.ink)
+        self.option_add("*TCombobox*Listbox.font",("DejaVu Sans",14))
         style.configure("TEntry",fieldbackground=self.panel,foreground=self.ink,
                         insertcolor=self.ink,padding=(10,9))
         style.configure("Horizontal.TProgressbar",troughcolor=self.panel,
@@ -102,7 +123,10 @@ class PrintPetApp(tk.Tk):
         pictures=ttk.Frame(notebook,padding=12)
         notebook.add(status,text="Status")
         notebook.add(tickets,text="Text receipt")
+        setup=ttk.Frame(notebook,padding=(12,6))
         notebook.add(pictures,text="Picture")
+        notebook.add(setup,text="Setup")
+        self._build_setup(setup)
         for tab in (status,tickets,pictures):
             tab.columnconfigure(1,weight=1)
 
@@ -149,6 +173,94 @@ class PrintPetApp(tk.Tk):
         self.log.pack(fill="x")
         self.log.configure(state="disabled")
 
+    def _build_setup(self,page):
+        """Wi-Fi of the station. Works without any network, only over NFC."""
+        page.columnconfigure(1,weight=1)
+        page.columnconfigure(3,weight=1)
+        def row(number,label,widget,column=0,span=1):
+            ttk.Label(page,text=label).grid(row=number,column=column,sticky="w",padx=(0,8),pady=3)
+            widget.grid(row=number,column=column+1,columnspan=span,sticky="ew",padx=(0,8),pady=3)
+        ttk.Label(page,textvariable=self.network,style="Muted.TLabel",wraplength=560).grid(
+            row=0,column=0,columnspan=4,sticky="w",pady=3)
+        ttk.Button(page,text="Read",style="Small.TButton",
+                   command=lambda:self._setup({"do":"info"})).grid(row=0,column=4,sticky="ew",pady=3)
+        self.ssid_box=ttk.Combobox(page,textvariable=self.ssid)
+        self.ssid_box.bind("<<ComboboxSelected>>",self._network_chosen)
+        row(1,"Wi-Fi name",self.ssid_box,span=3)
+        ttk.Button(page,text="Search",style="Small.TButton",
+                   command=lambda:self._setup({"do":"scan"})).grid(row=1,column=4,sticky="ew",pady=3)
+        kind=ttk.Combobox(page,textvariable=self.security,state="readonly",values=[label for _,label in SECURITY])
+        kind.bind("<<ComboboxSelected>>",lambda e:self._security_changed())
+        row(2,"Security",kind,span=3)
+        self.password_entry=ttk.Entry(page,textvariable=self.wifi_password,show="•")
+        row(3,"Password",self.password_entry,span=3)
+        ttk.Checkbutton(page,text="Show",variable=self.show_password,command=lambda:self.password_entry.configure(
+            show="" if self.show_password.get() else "•")).grid(row=3,column=4,sticky="w",pady=3)
+        self.user_entry=ttk.Entry(page,textvariable=self.wifi_user,width=12)
+        row(4,"User",self.user_entry)
+        self.server_entry=ttk.Entry(page,textvariable=self.wifi_server,width=18)
+        row(4,"Server",self.server_entry,column=2)
+        ttk.Button(page,text="Connect Print Pet to this Wi-Fi",style="Accent.TButton",
+                   command=self._connect).grid(row=5,column=0,columnspan=5,sticky="ew",pady=(6,0))
+        self._security_changed()
+
+    def _kind(self):
+        return next(kind for kind,label in SECURITY if label==self.security.get())
+
+    def _security_changed(self):
+        kind=self._kind()
+        self.password_entry.configure(state="disabled" if kind=="open" else "normal")
+        for entry in (self.user_entry,self.server_entry):
+            entry.configure(state="normal" if kind=="enterprise" else "disabled")
+
+    def _network_chosen(self,_event=None):
+        kind=self.found.get(self.ssid.get())
+        if kind:
+            self.security.set(dict(SECURITY)[kind])
+            self._security_changed()
+
+    def _connect(self):
+        kind=self._kind()
+        # No strip(): a password or a network name may really end in a space.
+        wish={"do":"wifi","ssid":self.ssid.get(),"kind":kind}
+        if not wish["ssid"]:
+            messagebox.showerror("Wi-Fi","Choose or type the name of the Wi-Fi first",parent=self)
+            return
+        if kind!="open":
+            wish["password"]=self.wifi_password.get()
+        if kind=="password" and not 8<=len(wish["password"].encode("utf-8"))<=63:
+            messagebox.showerror("Wi-Fi","A Wi-Fi password has 8 to 63 characters",parent=self)
+            return
+        if kind=="enterprise":
+            wish.update(user=self.wifi_user.get(),server=self.wifi_server.get().strip())
+            if not (wish["user"] and wish["password"] and wish["server"]):
+                messagebox.showerror("Wi-Fi","This Wi-Fi needs user, password and server",parent=self)
+                return
+        if messagebox.askyesno("Change Wi-Fi",
+                f"Connect Print Pet to “{wish['ssid']}”?\n\nKeep PT35 on the tag. If it does not work, "
+                "Print Pet returns to the Wi-Fi it has now.",parent=self):
+            self._setup(wish)
+
+    def _setup(self,wish):
+        self._run("setup",json.dumps(wish)+"\n")
+
+    def _setup_answer(self,answer):
+        if "error" in answer:
+            self.state.set(answer["error"])
+            return
+        if "progress" in answer:
+            self.state.set(answer["progress"])
+        if "networks" in answer:
+            self.found={ssid:kind for ssid,_,kind in answer["networks"]}
+            self.ssid_box.configure(values=list(self.found))
+            self.state.set(f"{len(self.found)} Wi-Fi found — open the list to choose")
+        if "ip" in answer:
+            self.network.set("Print Pet's Wi-Fi: "+(answer.get("ssid") or "none")
+                             +"  ·  "+(answer["ip"] or "no address"))
+            self.state.set("Connected" if answer.get("connected") else "Network read")
+        if answer.get("connected"):
+            self.wifi_password.set("")
+
     def _choose_image(self):
         file=filedialog.askopenfilename(parent=self,
             filetypes=[("Images","*.png *.jpg *.jpeg *.bmp *.webp"),("All files","*")])
@@ -171,7 +283,7 @@ class PrintPetApp(tk.Tk):
             self.log.delete("1.0","51.0")
         self.log.configure(state="disabled")
 
-    def _run(self,action):
+    def _run(self,action,stdin=None):
         if self.busy:return
         uid=self.uid.get().strip().upper()
         if not UID_RE.fullmatch(uid):
@@ -210,11 +322,16 @@ class PrintPetApp(tk.Tk):
                 return
             cmd.append("--confirm")
         self.busy=True
+        self.action=action
         self.state.set("Communicating over NFC…")
         def work():
             try:
                 proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                      text=True,bufsize=1)
+                                      stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+                                      text=True,encoding="utf-8",bufsize=1)
+                if stdin:
+                    proc.stdin.write(stdin)
+                    proc.stdin.close()
                 lines=[]
                 for line in proc.stdout:
                     lines.append(line)
@@ -232,7 +349,10 @@ class PrintPetApp(tk.Tk):
                 event=self.events.get_nowait()
                 if event[0]=="line":
                     line=event[1]
-                    if line.strip():
+                    if line.startswith("SETUP "):
+                        try:self._setup_answer(json.loads(line[6:]))
+                        except (ValueError,TypeError,KeyError):self._append(line)
+                    elif line.strip():
                         self._append(line)
                     if line.startswith("Image NFC "):
                         self.state.set(line.strip())
@@ -263,7 +383,10 @@ class PrintPetApp(tk.Tk):
                         except (ValueError,SyntaxError):pass
                 elif event[0]=="exit":
                     self.busy=False
-                    if event[1]:
+                    if self.action=="setup":
+                        if self.state.get()=="Communicating over NFC…":
+                            self.state.set("NFC error — see log")
+                    elif event[1]:
                         self.state.set("NFC error — see log")
                     elif not (self.state.get().startswith("Image queued") or self.state.get().startswith("Paired")):
                         self.state.set("Completed")

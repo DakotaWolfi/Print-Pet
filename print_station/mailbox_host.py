@@ -11,6 +11,7 @@ import json
 import errno
 import random
 import logging
+import threading
 import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -21,6 +22,8 @@ from mailbox_image import ImageReceiver
 from mailbox_auth import read_key, verify, HOST_KEY
 from nfc_pairing import handle_pair, handle_pair_key, issue_completed, handle_done
 from nfc_replay import ReplayGuard
+from setup_link import Station
+from station_setup import Setup, keep_address
 from pet_activity import report as pet_report
 
 LOG=logging.getLogger("fmi.mailbox")
@@ -141,6 +144,9 @@ def main():
     seen={}
     replay=ReplayGuard()
     image_receiver=ImageReceiver(http_json,key)
+    setup_station=Station(Setup())
+    if not args.once:
+        threading.Thread(target=keep_address,name="address",daemon=True).start()
     bus=None
     failures=0
     try:
@@ -175,6 +181,8 @@ def main():
                             image_receiver.key=key
                             if unpack(response).get("ok"):
                                 pet_report("pair")
+                        elif request["t"].startswith("set"):
+                            response=pack("reply",uid,**setup_station.process(request,key))
                         elif request["t"]=="print":
                             response=replay.lookup(msg)
                             if response is None:

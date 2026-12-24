@@ -20,6 +20,7 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"print_station"))
 from mailbox_protocol import pack,unpack
+from setup_link import Client
 from mailbox_auth import read_key,sign,PT35_KEY
 
 # The ST25R3916 reader modules belong to the PT35 and stay in its repository.
@@ -112,9 +113,50 @@ def transact(reader,uid,packet,timeout=5):
         time.sleep(.09)
     raise TimeoutError("No host response; keep PT35 antenna over Print Pet tag")
 
+def setup(exchange,key,wish,pause=time.sleep):
+    """One request from the Setup page. Prints "SETUP {...}" lines for the GUI."""
+    def ask(kind,**fields):
+        # The same request ID for retries: the station then repeats its answer
+        # instead of doing the work twice.
+        packet=pack(kind,secrets.token_hex(4),**fields)
+        for attempt in range(1,5):
+            try:
+                return exchange(packet)
+            except (OSError,ValueError,TimeoutError,RuntimeError,IndexError) as exc:
+                if attempt==4:
+                    raise RuntimeError("No contact; keep PT35 on the Print Pet tag") from exc
+                pause(.2)
+    def show(**fields):
+        print("SETUP "+json.dumps(fields),flush=True)
+    try:
+        station=Client(ask,key)
+        answer=station.command({**wish,"at":int(time.time())})
+        job=answer.get("job",{})
+        if wish["do"] in ("scan","wifi"):
+            show(progress="Searching for Wi-Fi…" if wish["do"]=="scan"
+                 else "Print Pet has the settings and is connecting…")
+            stop=time.monotonic()+130
+            while job.get("state")=="running":
+                if time.monotonic()>stop:
+                    raise RuntimeError("Print Pet is still busy; read the network again later")
+                pause(2)
+                job=station.command({"do":"job"})["job"]
+            if job.get("state")!="done":
+                raise RuntimeError(job.get("why","Setup failed"))
+            if wish["do"]=="scan":
+                show(**station.command({"do":"networks"}))
+            else:
+                show(connected=True,**station.command({"do":"info"}))
+        else:
+            show(**answer)
+        return 0
+    except (OSError,ValueError,RuntimeError,KeyError) as exc:
+        show(error=str(exc))
+        return 2
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("action",choices=("status","print","image","pair","linktest"))
+    ap.add_argument("action",choices=("status","print","image","pair","linktest","setup"))
     ap.add_argument("--uid",required=True,help="EXTERNAL Print Pet ST25DV ISO15693 UID (16 hex chars)")
     ap.add_argument("--bus",type=int,default=1)
     ap.add_argument("--name",default="PT35")
@@ -139,9 +181,12 @@ def main():
     if args.action=="image" and not args.image:
         ap.error("--image PATH is required for image printing")
     key=None
-    if args.action in ("print","image"):
+    if args.action in ("print","image","setup"):
         try:key=read_key(args.key_file)
         except (OSError,ValueError) as exc:ap.error("NFC owner pairing unavailable: "+str(exc))
+    if args.action=="setup":
+        # Through stdin: a Wi-Fi password on the command line would show up in "ps".
+        wish=json.loads(sys.stdin.readline())
     ident=secrets.token_hex(4)
     if args.action=="print":
         signed=sign({"v":"FMP1","t":"print","id":ident,"name":args.name,"message":args.message},key)
@@ -153,6 +198,8 @@ def main():
         try:
             reader.initialize()
             print("Hold PT35's NFC reader at the Print Pet tag throughout exchange.",flush=True)
+            if args.action=="setup":
+                return setup(lambda packet:transact(reader,uid,packet,timeout=8),key,wish)
             if args.action=="linktest":
                 # No printer commands, no key, and no modification to the tag.
                 # A test transaction is the same status exchange the GUI uses.

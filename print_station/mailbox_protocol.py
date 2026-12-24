@@ -13,7 +13,8 @@ MAX_TEXT=40
 ID=re.compile(r"^[0-9a-f]{8}$")
 
 def pack(kind, ident, **fields):
-    if kind not in ("status","print","reply","img0","img1","img2","pair","pair-key","pair-done"):
+    if kind not in ("status","print","reply","img0","img1","img2","pair","pair-key","pair-done",
+                    "set0","set1","set2","set3"):
         raise ValueError("Unknown mailbox command")
     if not ID.fullmatch(ident):
         raise ValueError("Request ID must be eight lowercase hex digits")
@@ -32,7 +33,8 @@ def unpack(raw):
         raise ValueError("Unknown mailbox protocol")
     if not ID.fullmatch(str(msg.get("id",""))):
         raise ValueError("Missing request ID")
-    if msg.get("t") not in ("status","print","reply","img0","img1","img2","pair","pair-key","pair-done"):
+    if msg.get("t") not in ("status","print","reply","img0","img1","img2","pair","pair-key","pair-done",
+                    "set0","set1","set2","set3"):
         raise ValueError("Unknown command")
     if msg["t"]=="print":
         if set(msg) - {"v","t","id","name","message","a"}:
@@ -51,6 +53,17 @@ def unpack(raw):
         raise ValueError("Pair request needs X25519 public key")
     if msg["t"] in ("pair-key","pair-done") and not ID.fullmatch(str(msg.get("s",""))):
         raise ValueError("Invalid pairing session")
+    if msg["t"]=="set0" and not (isinstance(msg.get("c"),str) and re.fullmatch(r"[0-9a-f]{32}",msg["c"])):
+        raise ValueError("Invalid setup start")
+    if msg["t"] in ("set1","set2","set3"):
+        if not ID.fullmatch(str(msg.get("s",""))):
+            raise ValueError("Invalid setup session")
+        number=msg.get("n" if msg["t"]=="set2" else "i")
+        if type(number) is not int or not 0<=number<=60:
+            raise ValueError("Invalid setup piece number")
+        if msg["t"]=="set1" and not (isinstance(msg.get("d"),str) and 1<=len(msg["d"])<=40 and
+                                     re.fullmatch(r"[A-Za-z0-9+/]*={0,2}",msg["d"])):
+            raise ValueError("Invalid setup piece")
     if msg["t"] in ("img0","img1","img2"):
         if not ID.fullmatch(str(msg.get("s",""))):
             raise ValueError("Invalid image session")
