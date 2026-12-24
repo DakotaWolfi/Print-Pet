@@ -23,8 +23,8 @@ jobs:
           - { python: "3.13", pillow: "Pillow==11.1.0" }
           - { python: "3.12", pillow: "Pillow" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
@@ -43,8 +43,8 @@ jobs:
       matrix:
         suite: [creative, studio, physical]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core

@@ -639,7 +639,7 @@ def tall_photo_and_replacement(browser,url):
         page.get_by_role("button",name="Replace image").click()
     chooser.value.set_files({"name":"wide.jpg","mimeType":"image/jpeg","buffer":data.getvalue()})
     expect(page.get_by_label("Placement in existing bounds")).to_have_value("contain")
-    page.wait_for_function("() => editing.finished && editing.finished.width===104")
+    page.wait_for_function("() => editing?.finished?.width===104")
     assert page.evaluate("editing.finished.height")==26
     page.get_by_label("Dithering",exact=True).select_option("sierra_lite")
     page.wait_for_function("() => editing.finished?.dither==='sierra_lite'")
