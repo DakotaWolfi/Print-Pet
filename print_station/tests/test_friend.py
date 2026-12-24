@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import collar_lights
 import friend
 import led_strip
 
@@ -78,10 +79,39 @@ class FriendTest(unittest.TestCase):
         config.write_text(json.dumps({"leds": {"enabled": True}}))
         monitor = led_strip.Monitor(config, None)
         monitor.collar, monitor.mode = {"mood": "happy", "hello": False}, "friend"
+        self.assertEqual(monitor.scene()[1]["effect"], "collar happy")
+        monitor.mode = "printing"               # and back again afterwards
+        self.assertEqual(monitor.scene()[1]["effect"], "run")
+        monitor.options = led_strip.settings({"leds": {"enabled": True, "states": {"friend": {"effect": "wag", "colour": "#ffffff"}}}})
+        monitor.mode = "friend"
         self.assertEqual(monitor.scene()[1], {"effect": "wag", "colour": friend.COLOURS["happy"]})
         config.write_text(json.dumps({"leds": {"enabled": True, "states": {"friend": {"effect": "wave", "colour": "#00ff00"}}}}))
         monitor.options = led_strip.settings(json.loads(config.read_text()))
         self.assertEqual(monitor.scene()[1], {"effect": "wave", "colour": "#00ff00"})
+
+    def test_every_mood_has_its_animation(self):
+        self.assertEqual(set(collar_lights.MOODS), set(friend.MOODS))
+        seen = set()
+        for mood in friend.MOODS:
+            frames = [led_strip.render(f"collar {mood}", "#ffffff", second / 5, 76) for second in range(200)]
+            for frame in frames:
+                self.assertEqual(len(frame), 76)
+                self.assertTrue(all(type(value) is int and 0 <= value <= 255 for pixel in frame for value in pixel))
+            self.assertGreater(max(map(max, frames[3])), 24, mood)
+            self.assertGreater(len(set(map(tuple, frames))), 1, mood)
+            seen.add(tuple(frames[7]))
+        self.assertEqual(len(seen), len(friend.MOODS))
+        self.assertEqual(len(led_strip.render("collar", "#ffffff", 1, 1)), 1)
+
+    def test_printing_does_not_make_it_leave(self):
+        self.nearby.heard([said("curious")], 1000)
+        for second in range(1002, 1200, 2):     # a long print: we do not listen
+            self.nearby.wait(second)
+        self.assertEqual(friend.current(1200), {"mood": "curious", "hello": False})
+        self.nearby.heard([], 1246)
+        self.assertIsNone(friend.current(1246))
+        self.nearby.wait(1300)                  # nobody appears by waiting
+        self.assertFalse(self.nearby.near)
 
     def test_station_never_depends_on_it(self):
         root = Path(friend.__file__).parent

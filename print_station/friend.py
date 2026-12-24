@@ -27,12 +27,13 @@ QUIET = 0xFF                    # the collar is in stealth or its software stopp
 # The order is part of the broadcast. Collar Pet has the same lists in pi/print_friend.py.
 STATES = ("ready", "busy", "printing", "printed", "paper_low", "paper_empty", "trouble")
 MOODS = ("idle", "content", "curious", "searching", "tracking", "happy", "social", "smug", "listening",
-         "sleep", "sleepy", "annoyed", "suspicious", "startled", "overwhelmed", "confused", "foxfound")
+         "sleep", "sleepy", "annoyed", "suspicious", "startled", "overwhelmed", "confused", "foxfound",
+         "music")               # not a mood: the collar shows its level meter
 COLOURS = {"idle": "#0078ff", "content": "#00c878", "curious": "#00d2ff", "searching": "#0050ff",
            "tracking": "#5a50ff", "happy": "#ffb400", "social": "#ff3ca0", "smug": "#c800ff",
            "listening": "#8c28ff", "sleep": "#140a50", "sleepy": "#32148c", "annoyed": "#ff2800",
            "suspicious": "#ff7800", "startled": "#ffff50", "overwhelmed": "#ff5078", "confused": "#78c8ff",
-           "foxfound": "#ff5a00"}
+           "foxfound": "#ff5a00", "music": "#14ff64"}
 
 NEAR_RSSI, FAR_RSSI = -80, -88  # different limits, so that it does not flicker at the edge
 FORGET_SECONDS = 45
@@ -40,6 +41,7 @@ HELLO_SECONDS = 15
 # Bluetooth and Wi-Fi share one antenna and guests print over Wi-Fi: listen in
 # short bursts, and not at all while a receipt is on its way.
 LISTEN_SECONDS, REST_SECONDS = 3, 7
+REST_NEAR_SECONDS = 2           # follow its moods quickly while nobody prints
 BUSY = ("busy", "printing")
 
 
@@ -93,6 +95,11 @@ class Nearby:
             temp.write_text(json.dumps({"at": self.seen, "since": self.since, "mood": self.mood}), encoding="ascii")
             os.chmod(temp, 0o644)
             temp.replace(self.path)
+
+    def wait(self, now):
+        """We do not listen while a receipt is on its way. That is no sign that the collar left."""
+        if self.near:
+            self.heard([(FAR_RSSI, bytes([VERSION, MOODS.index(self.mood)]))], now)
 
     def leave(self):
         if self.near:
@@ -183,12 +190,12 @@ async def run(config):
                 advert.change(message(state))
             heard.clear()
             if state in BUSY:
-                nearby.heard([], time.time())
+                nearby.wait(time.time())
             else:
                 async with BleakScanner(callback):
                     await asyncio.sleep(LISTEN_SECONDS)
                 nearby.heard(list(heard), time.time())
-            await asyncio.sleep(2 if state in BUSY else REST_SECONDS)
+            await asyncio.sleep(2 if state in BUSY else REST_NEAR_SECONDS if nearby.near else REST_SECONDS)
         raise RuntimeError("Bluetooth service went away")
     finally:
         nearby.leave()

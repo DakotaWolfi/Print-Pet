@@ -4,7 +4,7 @@ The Print Pet and the [Collar Pet](https://github.com/DakotaWolfi/collar-pet) no
 
 | | |
 | --- | --- |
-| LED strip | Confetti for 15 seconds, then a tail wag in the colour of the collar's mood |
+| LED strip | Confetti for 15 seconds, then the same animation as on the collar for as long as it is near. Printing, visitors and problems take over and it returns afterwards. Any other effect can be chosen in the admin page; white stands for the colour of the collar's mood |
 | E-paper | HELLO, FRIEND! COLLAR PET IS HERE! |
 | Collar | Greets the Print Pet, and notices when it prints or runs out of paper |
 

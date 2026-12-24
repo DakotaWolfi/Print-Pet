@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.request
 
+import collar_lights
 import friend
 from pet_activity import current as pet_activity
 
@@ -27,6 +28,7 @@ LOG = logging.getLogger("fmi.leds")
 
 # Write only: reading this file makes the vendor driver play a test animation.
 DEVICE_GLOB = "/sys/bus/platform/devices/*.ledc/light"
+TIMING = ("reset_ns", "t0h_ns", "t0l_ns", "t1h_ns", "t1l_ns")    # next to it
 
 # Highest datasheet figures across WS2812-2020 revisions, so the estimate errs high.
 CHANNEL_MA = 12
@@ -48,6 +50,8 @@ REFRESH_SECONDS = 60
 PREVIEW = ROOT / ".private" / "led_preview.json"
 PREVIEW_SECONDS = 8
 OFF = (0, 0, 0)
+# Draws whole frames, and the mood comes from the collar. A preview shows its idle mood.
+COLLAR = "collar"
 
 FAULTS = {"paper_empty", "cover_open", "printer_error", "recovery_required",
           "adapter_unavailable", "printer_unreachable", "printer_offline"}
@@ -70,7 +74,7 @@ MODES = {
     "offline": ("Station not answering", "steady", "#3c1900"),
     # Only while the station is idle. White stands for the colour of the collar's mood.
     "friend_hello": ("Collar Pet arrives", "confetti", "#ffffff"),
-    "friend": ("Collar Pet nearby", "wag", "#ffffff"),
+    "friend": ("Collar Pet nearby", COLLAR, "#ffffff"),
 }
 
 
@@ -133,7 +137,7 @@ PAINTINGS = {
     "confetti": ("Confetti", lambda t, i, n: dim(sparkle(t, i)[0], wheel(noise(i, sparkle(t, i)[1] + .5)))),
     "off": ("Off", lambda t, i, n: OFF),
 }
-EFFECTS = {**SHADES, **PAINTINGS}
+EFFECTS = {**SHADES, **PAINTINGS, COLLAR: ("Same as the Collar Pet",)}
 
 
 def look(effect, colour):
@@ -192,6 +196,8 @@ def choose_mode(status, activity, collar=None):
 
 def render(effect, colour, seconds, count):
     """Full-brightness RGB pixels after some seconds. LED 0 is the data input end."""
+    if effect.startswith(COLLAR):
+        return collar_lights.render(effect[len(COLLAR) + 1:], seconds, count)
     if effect in PAINTINGS:
         paint = PAINTINGS[effect][1]
         return [paint(seconds, index, count) for index in range(count)]
@@ -227,7 +233,8 @@ class Strip:
         paths = glob.glob(DEVICE_GLOB)
         if len(paths) != 1:
             raise RuntimeError("LED controller not enabled. Run install_leds.sh, then reboot.")
-        self.fd = os.open(paths[0], os.O_WRONLY)
+        self.path = paths[0]
+        self.fd = os.open(self.path, os.O_WRONLY)
 
     def prepare(self, pixels):
         pixels = limit(pixels, self.options["brightness"], self.options["max_milliamps"])
@@ -237,14 +244,46 @@ class Strip:
 
     def write(self, data):
         # One raw write per frame. This driver returns 0 on success, which
-        # buffered file objects would treat as "try again" forever. After an
-        # error, its stale result can also spoil the next frame.
-        for attempt in range(4):
-            if attempt:
-                time.sleep(.3)
+        # buffered file objects would treat as "try again" forever.
+        if os.write(self.fd, data) == 0:
+            return
+        rounds = self.recover(data)
+        if not rounds:
+            raise RuntimeError("LED controller transfer failed. Reboot the Pi if this repeats.")
+        LOG.info("LED controller recovered from a failed transfer (round %d)", rounds)
+
+    def recover(self, data):
+        """Clear the driver's stale result. Returns the rounds it took, 0 for no success.
+
+        The driver (ledc-sunxi.c) forgets to clear "result" after an error. From then on
+        it no longer waits and stops the DMA of every frame at once, which fails again.
+        Frames of up to 32 LEDs go without DMA, so they finish anyway and replace the
+        error by "complete". A further short frame takes that away, if its interrupt comes
+        before the driver looks. So send many, with the shortest signal timing (4 instead
+        of 330 us) and on the CPU that handles the interrupt. Two good long frames are
+        the proof: with a stale result the second one fails.
+        """
+        folder = Path(self.path).parent
+        timing = {name: (folder / name).read_text().split()[0] for name in TIMING}
+        cpus = os.sched_getaffinity(0)
+        for attempt in range(1, 11):
+            try:
+                os.sched_setaffinity(0, {0})
+                for name in TIMING:
+                    (folder / name).write_text("84")
+                for _ in range(100):
+                    os.write(self.fd, bytes(3))
+                    time.sleep(.0005)
+            finally:
+                for name, value in timing.items():
+                    (folder / name).write_text(value)
+                os.sched_setaffinity(0, cpus)
             if os.write(self.fd, data) == 0:
-                return
-        raise RuntimeError("LED controller transfer failed. Reboot the Pi if this repeats.")
+                time.sleep(.01)
+                if os.write(self.fd, data) == 0:
+                    return attempt
+            time.sleep(.01)
+        return 0
 
     def show(self, pixels):
         self.write(self.prepare(pixels))
@@ -342,7 +381,9 @@ class Monitor(threading.Thread):
             return "off", look("off", "#000000"), options
         shown = options["states"][mode]
         collar = self.collar
-        if collar and mode.startswith("friend") and shown["colour"] == "#ffffff":
+        if collar and shown["effect"] == COLLAR:
+            shown = {**shown, "effect": f"{COLLAR} {collar['mood']}"}
+        elif collar and mode.startswith("friend") and shown["colour"] == "#ffffff":
             shown = {**shown, "colour": friend.COLOURS[collar["mood"]]}
         return mode, shown, options
 

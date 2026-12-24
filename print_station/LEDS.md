@@ -64,7 +64,7 @@ The strip shares the Pi's power supply. All 76 LEDs at full white could take up 
 | Paper low / paper empty | Breathing amber / orange |
 | Print error / printer fault | Red heartbeat / breathing red |
 | Station not answering | Dim amber |
-| Collar Pet arrives / nearby | Confetti / tail wag in the colour of its mood, see [FRIEND.md](FRIEND.md) |
+| Collar Pet arrives / nearby | Confetti / the same animation as on the collar, see [FRIEND.md](FRIEND.md) |
 
 ## Why pin 26
 

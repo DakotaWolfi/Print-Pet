@@ -1,6 +1,7 @@
 """LED strip encoding, power limit and state mapping (no LED hardware)."""
 import json
 import os
+import random
 from pathlib import Path
 import shutil
 import subprocess
@@ -140,39 +141,83 @@ class ModeTests(unittest.TestCase):
             led_strip.request_preview("fill", "green")
 
 
-class StripTests(unittest.TestCase):
-    def setUp(self):
-        self.sent = []
-        self.result = 0
-        self.enterContext(patch.object(led_strip.glob, "glob", return_value=[os.devnull]))
-        self.enterContext(patch.object(led_strip.os, "write", side_effect=self.write))
-        self.enterContext(patch.object(led_strip.time, "sleep"))
+class Driver:
+    """The part of ledc-sunxi.c that matters: the result of a transfer is only cleared after success."""
+
+    def __init__(self, wins_race=lambda: True):
+        self.wins_race = wins_race      # does the interrupt of a short frame come before the driver looks?
+        self.result = None
+        self.fail_next = self.broken = False
+        self.shown = None
+        self.writes, self.sent = 0, []
 
     def write(self, fd, data):
+        self.writes += 1
         self.sent.append(data)
-        return self.result
+        stale = self.result
+        if self.broken:
+            own = "error"
+        elif len(data) > 32 * 3:
+            own = "error" if stale or self.fail_next else "complete"    # a stale result stops the DMA
+            self.fail_next = False
+        else:
+            own = "complete"
+        in_time = stale is None or (own == "complete" and len(data) <= 32 * 3 and self.wins_race())
+        seen = own if in_time else stale
+        if own == "complete":
+            self.shown = data
+        self.result = own if own == "error" or not in_time else None
+        if seen == "error" and in_time:
+            self.result = "error"
+        return 0 if seen == "complete" else 2**32 - 70      # an error passed through a u32
+
+
+class StripTests(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in (*led_strip.TIMING, "light"):
+            (folder / name).write_text("300\n")
+        self.folder, self.driver = folder, Driver()
+        self.enterContext(patch.object(led_strip.glob, "glob", return_value=[str(folder / "light")]))
+        self.enterContext(patch.object(led_strip.os, "write", side_effect=lambda fd, data: self.driver.write(fd, data)))
+        self.enterContext(patch.object(led_strip.os, "sched_getaffinity", return_value={0, 1}, create=True))
+        self.pinned = self.enterContext(patch.object(led_strip.os, "sched_setaffinity", create=True))
+        self.enterContext(patch.object(led_strip.time, "sleep"))
 
     def test_zero_return_is_success_and_close_blanks(self):
         strip = led_strip.Strip({**led_strip.DEFAULTS, "count": 2, "brightness": 1, "reverse": True})
         strip.show([(255, 0, 0), (0, 0, 255)])
-        self.assertEqual(self.sent, [bytes((0, 0, 255, 255, 0, 0))])
+        self.assertEqual(self.driver.shown, bytes((0, 0, 255, 255, 0, 0)))
         strip.close()
-        self.assertEqual(self.sent[-1], bytes(6))
+        self.assertEqual(self.driver.shown, bytes(6))
 
     def test_driver_failure_is_reported(self):
         strip = led_strip.Strip(led_strip.DEFAULTS)
-        self.result = 2**32 - 62  # -ETIME, returned by the driver through a u32
+        self.driver.broken = True
         with self.assertRaisesRegex(RuntimeError, "transfer failed"):
             strip.show([led_strip.OFF] * 76)
         with self.assertLogs("fmi.leds", "WARNING"):
             strip.close()
 
-    def test_one_failed_frame_is_retried(self):
-        strip = led_strip.Strip(led_strip.DEFAULTS)
-        with patch.object(led_strip.os, "write", side_effect=[2**32 - 70, 0]) as write:
-            strip.show([led_strip.OFF] * 76)
-            self.assertEqual(write.call_count, 2)
-        strip.close()
+    def test_recovers_from_the_stale_result(self):
+        chances = random.Random(4)
+        for wins in (lambda: True, lambda: chances.random() < .02):
+            self.driver = Driver(wins)
+            strip = led_strip.Strip({**led_strip.DEFAULTS, "brightness": 1, "max_milliamps": 5000})
+            self.driver.fail_next = True
+            with self.assertLogs("fmi.leds", "INFO") as logs:
+                strip.show([(9, 9, 9)] * 76)
+            self.assertIn("recovered", logs.output[0])
+            self.assertEqual(self.driver.shown, bytes([9]) * 228)
+            self.assertIsNone(self.driver.result)
+            before = self.driver.writes
+            for _ in range(5):
+                strip.show([(8, 8, 8)] * 76)
+            self.assertEqual(self.driver.writes, before + 5)
+            strip.close()
+        # The normal signal timing and all CPUs are back.
+        self.assertEqual({(self.folder / name).read_text().strip() for name in led_strip.TIMING}, {"300"})
+        self.assertEqual(self.pinned.call_args.args, (0, {0, 1}))
 
     def test_missing_controller_names_the_installer(self):
         with patch.object(led_strip.glob, "glob", return_value=[]), \
@@ -218,7 +263,7 @@ class StripTests(unittest.TestCase):
         strip = led_strip.Strip(led_strip.DEFAULTS)
         with patch("builtins.print"), patch.object(stop, "wait", return_value=False):
             led_strip.test_sequence(strip, 76, stop)
-        self.assertEqual(len(self.sent), 3 + 76)
+        self.assertEqual(len(self.driver.sent), 3 + 76)
         strip.close()
 
 
