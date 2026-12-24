@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import queue
 import re
-import struct
 import socket
 import subprocess
 import threading
@@ -83,6 +82,7 @@ DEFAULT = {
     "subtitle": "Department of Unlicensed Howling",
     "default_amount": "350.00", "currency": "CHF",
     "display": {"enabled": True, "rotation": 180, "refresh_interval_seconds": 90},
+    "leds": {},  # optional strip, see LEDS.md; validated by led_strip.py
     "require_https_proxy": False,  # enable ONLY after trusted TLS proxy is online
 }
 LOG = logging.getLogger("fmi.print")
@@ -901,6 +901,13 @@ class Handler(BaseHTTPRequestHandler):
         self.request.settimeout(10)
         super().setup()
 
+    def log_request(self, code="-", size="-"):
+        # The display and LED services poll this every few seconds.
+        if (code == 200 and self.client_address[0] in ("127.0.0.1", "::1") and
+                not self.headers.get("X-Forwarded-For") and urlsplit(self.path).path == "/api/status"):
+            return
+        super().log_request(code, size)
+
     def admin_transport(self):
         return (self.admin_listener and self.client_address[0] in ("127.0.0.1", "::1")
                 and self.headers.get("X-Forwarded-Proto","").lower() == "https")
@@ -1571,7 +1578,7 @@ class Handler(BaseHTTPRequestHandler):
                     issued_at = dt.datetime.now().astimezone().isoformat(timespec="seconds")
                     wire = make_ticket(name, message, conf, details, ticket_id=job_id, issued_at=issued_at)
                     receipt.update(ticket_number=f"{job_id:05d}", issued_at=issued_at,
-                                   rendered_text=wire.decode("ascii"))
+                                   rendered_text=wire.decode("cp850"))
                     job_conf = dict(conf, paper_mm=conf["paper_mm"] + round((wire.count(b"\n")+1)*30*25.4/graphics.DPI))
                 else:
                     wire = raw

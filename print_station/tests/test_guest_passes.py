@@ -158,6 +158,20 @@ class PassHTTPTests(unittest.TestCase):
         self.assertEqual(status, 201)
         return data
 
+    def test_umlaut_fine_is_queued_and_audited(self):
+        fine = {"name": "Jürg", "message": "Größe überschritten", "location": "Zürich"}
+        status, result = self.request("/api/print", fine)
+        self.assertEqual(status, 202, result)
+        self.assertIn("Offender: Jürg", receipt_store.get_job(result["id"])["receipt"]["rendered_text"])
+        self.assertIn("Größe".encode("cp850"), app.jobs.get_nowait()[1])
+
+    def test_local_status_polls_are_not_logged(self):
+        with patch("sys.stderr") as stderr:
+            self.request("/api/status")
+            self.assertFalse(stderr.write.called)
+            self.request("/api/missing")
+            self.assertTrue(stderr.write.called)
+
     def test_default_three_and_expired_pass_with_challenge_disabled(self):
         issued = self.issue()
         self.assertEqual(issued["remaining"], 3)
