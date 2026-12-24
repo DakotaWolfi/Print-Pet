@@ -4,6 +4,8 @@ import types
 import unittest
 from unittest.mock import patch
 
+import PIL.Image  # before the patch below, which forgets modules loaded inside it
+
 with patch.dict(sys.modules,{"epaper_test":types.SimpleNamespace(Epaper=object)}):
     from display_epaper import render
 
