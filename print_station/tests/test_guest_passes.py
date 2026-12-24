@@ -158,6 +158,18 @@ class PassHTTPTests(unittest.TestCase):
         self.assertEqual(status, 201)
         return data
 
+    def test_unreadable_polkit_directory_does_not_break_service_health(self):
+        manager = app.station_services
+        with patch.object(manager, "POLICY") as policy, patch.object(manager.subprocess, "run", side_effect=OSError):
+            policy.is_file.side_effect = PermissionError
+            status, data = self.request("/api/services", admin=True)
+            self.assertEqual((status, data["restart_configured"]), (200, True))
+            with self.assertRaisesRegex(RuntimeError, "systemd rejected"):
+                manager.restart("display")
+            policy.is_file.side_effect = None
+            policy.is_file.return_value = False
+            self.assertFalse(manager.health()["restart_configured"])
+
     def test_umlaut_fine_is_queued_and_audited(self):
         fine = {"name": "Jürg", "message": "Größe überschritten", "location": "Zürich"}
         status, result = self.request("/api/print", fine)

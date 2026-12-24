@@ -11,6 +11,15 @@ SERVICES = {
 }
 
 
+def policy_installed():
+    """The rules directory is usually closed to the station user. When the rule
+    cannot be seen, let systemd and polkit decide instead of failing here."""
+    try:
+        return POLICY.is_file()
+    except PermissionError:
+        return True
+
+
 def health():
     info = {}
     for key, unit in SERVICES.items():
@@ -23,7 +32,7 @@ def health():
             info[key] = {key: fields.get(key, "") for key in ("LoadState", "ActiveState", "SubState", "InvocationID")}
         except (OSError, subprocess.SubprocessError):
             info[key] = {"ActiveState": "unavailable"}
-    return {"services": info, "restart_configured": POLICY.is_file()}
+    return {"services": info, "restart_configured": policy_installed()}
 
 
 def units_for(target):
@@ -36,7 +45,7 @@ def units_for(target):
 
 def restart(target):
     units = units_for(target)
-    if not POLICY.is_file():
+    if not policy_installed():
         raise RuntimeError("Service restart authorization is not installed. See the station deployment guide.")
     try:
         subprocess.run([SYSTEMCTL, "--no-ask-password", "--no-block", "restart", *units],

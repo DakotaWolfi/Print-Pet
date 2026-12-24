@@ -245,7 +245,8 @@ def main():
         tls.load_cert_chain(cert,key)
         conf=dict(app.DEFAULT,dry_run=True,admin_token="print-pet-test",global_min_interval_seconds=0,max_images_per_receipt=8)
         with patch.object(receipt_store,"DB", directory/"receipts.sqlite3"),patch.object(app,"jobs",queue.Queue(8)), \
-             patch.object(app,"PRINTER_RECOVERY_PATH",directory/"recover"):
+             patch.object(app,"PRINTER_RECOVERY_PATH",directory/"recover"), \
+             patch.object(app.station_services,"POLICY",directory/"no-restart-rule"):
             guest=server_at(conf)
             admin=server_at(conf,tls=tls)
             try:
