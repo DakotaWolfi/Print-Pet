@@ -385,7 +385,8 @@ async function writeDraft(state){
    displayDraft(state,'Another tab changed this local draft. Restore or discard it before autosave resumes.');return;
   }
   state.revision=key;
-  displayDraft(state,'Draft saved on this browser.');
+  // An edit made during this write is still waiting for its own save.
+  if(!state.dirty)displayDraft(state,'Draft saved on this browser.');
  }catch(error){displayDraft(state,error.name==='QuotaExceededError'?'Draft storage is full. Export your design.':error.message||'Draft storage unavailable.')}
  finally{state.writing=false;if(state.dirty&&!state.pending)scheduleDraft(state.mode)}
 }
@@ -394,7 +395,10 @@ function scheduleDraft(mode){
  const state=drafts[mode];
  if(!state||state.restoring)return;
  clearTimeout(state.timer);state.dirty=true;
- if(state.ready&&!state.pending)state.timer=setTimeout(()=>writeDraft(state),450);
+ if(state.ready&&!state.pending){
+  displayDraft(state,'Saving draft…');
+  state.timer=setTimeout(()=>writeDraft(state),450);
+ }
 }
 
 function beginDraft(panel){
