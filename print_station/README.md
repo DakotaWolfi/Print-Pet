@@ -262,15 +262,11 @@ guest HTTP address, even as wlan0 changes IP.
 
 ## Print Pet and physical-presence challenge (optional)
 
-The e-paper layout shows actual Collar Pet wolf expression PNGs, happy/sad/printing
-mood, basic printer/queue state, a QR for the current guest HTTP page, and
-(if enabled) a six-digit print code. It is a lightweight display concept,
-**not** a port of the full Collar Pet runtime. Install the artwork once with
-`bash fetch_collarpet_assets.sh`; it pulls only `pi/assets/wolves` from
-`DakotaWolfi/collar-pet` using a shallow sparse Git checkout and copies the
-`wolf_*.png` assets to the local `print_station/assets/wolves` directory.
-The display maps READY to `wolf_happy.png`, PRINTING to `wolf_startled.png`,
-and OFFLINE to `wolf_annoyed.png`, with `wolf_idle.png` as fallback.
+The e-paper layout shows the Collar Pet's wolf, basic printer/queue state, a QR
+for the current guest HTTP page, and (if enabled) a six-digit print code.
+`wolf_face.py` draws the wolf from movable ears, eyes, brows and mouth, so no
+pictures need to be installed. While nothing happens it changes its expression
+about once a minute. For an overview of all faces: `python3 wolf_face.py faces.png`.
 The e-paper follows within a few seconds, so very short printing can still
 be too brief to catch visually. LEDs would need their own controller.
 
@@ -492,7 +488,7 @@ still need end-to-end hardware verification.
 ### Monochrome Print Pet e-paper screen
 
 `display_epaper.py` now draws a landscape **250x122 monochrome** layout,
-preserving the real wolf mood bitmap on the left, queue/printer/NFC pairing
+with the wolf's mood on the left, queue/printer/NFC pairing
 state in the center, and the guest QR on the right with **WEB CODE**
 directly beneath it. The header also shows READY/PRINTING/OFFLINE and
 Q/P counts. When the web visitor challenge is disabled, the reserved code
@@ -572,14 +568,12 @@ message contents, or secrets:
 - NFC read/status or alignment test -> curious wolf / NFC HELLO!
 - SSH-armed owner pairing -> listening wolf / PAIRING
 - Web page request -> social wolf / WEB VISITOR
-- Web/NFC receipt queued -> startled wolf / corresponding receipt message
-- Printer starts work -> startled wolf / PRINTING!
+- Web/NFC receipt queued -> star-eyed wolf / corresponding receipt message
+- Printer starts work -> star-eyed wolf / PRINTING!
 - Printed successfully -> smug wolf / GOOD JOB!
 - Print failure -> annoyed wolf / PRINT ERROR
-- No recent activity -> happy wolf / AWOO :3
+- No recent activity -> looks around, smiles, blinks or winks / HELLO!
 
-The real wolf PNGs come from `fetch_collarpet_assets.sh`; re-run it if
-`wolf_smug.png`, `wolf_social.png` or `wolf_listening.png` is absent.
 Events expire and automatically return to idle. The display looks for
 changes every 2 seconds and uses the e-paper driver of the Collar Pet
 (`epaper_panel.py`), which remembers what every pixel shows:

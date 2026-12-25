@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import random
 from pathlib import Path
 import time
 import urllib.request
@@ -13,6 +14,7 @@ import challenge
 from guest_access import authorize_url, code_required, guest_url as guest_print_url
 import friend
 from pet_activity import current as pet_activity
+import wolf_face
 from draft_reaction import current as current_draft
 
 ROOT = Path(__file__).resolve().parent
@@ -21,6 +23,8 @@ W, H = 250, 122
 POLL = 2.0              # seconds between two looks at the station
 MIN_REFRESH = 3.0       # quick refreshes do not flash, so events may follow closely
 SETTLE_AFTER = 20.0
+POSE_SECONDS = 60       # how long the wolf keeps still while nothing happens
+WOLF_SIZE = (78, 73)
 
 def font(size, bold=False):
     suffix = "-Bold" if bold else ""
@@ -39,6 +43,15 @@ def paste_paw(img, x=218, y=2):
     with Image.open(ROOT / "assets" / "paw.pbm") as original:
         mask = original.convert("L")
     img.paste(1, (x, y), mask)
+
+
+def wolf(face, pose=None):
+    """The wolf for its 69 pixel wide column. Each pose number looks a little different."""
+    if face == "idle" and pose is not None:
+        face = random.Random(f"mood {pose}").choice(("idle", "idle", "happy", "content"))
+    image = wolf_face.render(wolf_face.face_for(face, seed=pose), WOLF_SIZE)
+    left = (WOLF_SIZE[0] - 69) // 2
+    return image.crop((left, 0, left + 69, WOLF_SIZE[1]))
 
 
 def render_access_qr(url, size=90, compact=False):
@@ -65,32 +78,32 @@ def render(state,rotation=180):
     persistent = state.get("printer_state", "")
     conditions = {
         "paper_empty": ("overwhelmed", "HUNGRY", "PAPER EMPTY", "PAPER"),
-        "paper_low": ("listening", "WORRIED", "PAPER LOW", "LOW"),
+        "paper_low": ("worried", "WORRIED", "PAPER LOW", "LOW"),
         "cover_open": ("curious", "CURIOUS", "COVER OPEN", "OPEN"),
         "printer_error": ("annoyed", "GRUMPY", "PRINT ERROR", "ERR"),
         "recovery_required": ("annoyed", "GRUMPY", "RESET NEEDED", "RESET"),
-        "adapter_unavailable": ("annoyed", "SAD", "ETHERNET OFF", "OFF"),
-        "printer_unreachable": ("annoyed", "SAD", "PRINTER OFF", "OFF"),
-        "printer_offline": ("annoyed", "SAD", "PRINTER OFF", "OFF"),
-        "unknown": ("listening", "CURIOUS", "CHECK PRINTER", "?"),
+        "adapter_unavailable": ("sad", "SAD", "ETHERNET OFF", "OFF"),
+        "printer_unreachable": ("sad", "SAD", "PRINTER OFF", "OFF"),
+        "printer_offline": ("sad", "SAD", "PRINTER OFF", "OFF"),
+        "unknown": ("confused", "CURIOUS", "CHECK PRINTER", "?"),
     }
     condition = conditions.get(persistent)
     draft=state.get("draft") if online and not printing and not condition else None
     # One operational status only; Q/P appear once in the header.
     modes={
         "error":("annoyed","GRUMPY","PRINT ERROR"),
-        "printing":("startled","EXCITED","PRINTING!"),
+        "printing":("foxfound","EXCITED","PRINTING!"),
         "printed":("smug","PROUD","GOOD JOB!"),
         "recovered":("happy","HAPPY","BACK ONLINE"),
         "nfc":("curious","CURIOUS","NFC HELLO!"),
         "pair":("listening","CURIOUS","PAIRING"),
-        "nfc_print":("startled","EXCITED","NFC RECEIPT"),
+        "nfc_print":("foxfound","EXCITED","NFC RECEIPT"),
         "web":("social","SOCIAL","WEB VISITOR"),
-        "web_print":("startled","EXCITED","WEB RECEIPT"),
-        "idle":("happy","HAPPY","HELLO!"),
-        "friend":("social","SOCIAL","HELLO, FRIEND!"),
+        "web_print":("foxfound","EXCITED","WEB RECEIPT"),
+        "idle":("idle","HAPPY","HELLO!"),
+        "friend":("petted","SOCIAL","HELLO, FRIEND!"),
         "receiving":("curious","CURIOUS","RECEIVING ART"),
-        "processing":("listening","CURIOUS","CHECKING ART"),
+        "processing":("suspicious","CURIOUS","CHECKING ART"),
     }
     face,mood,event=modes.get(activity,modes["idle"])
     if not personality:
@@ -100,8 +113,8 @@ def render(state,rotation=180):
         face,mood,event="curious","CURIOUS",str(draft.get("comment","THOUGHTS..."))[:15]
     if condition:
         face,mood,event,_=condition
-    elif not online:face,mood,event="annoyed","SAD","PRINTER OFF"
-    elif printing:face,mood,event="startled","EXCITED" if personality else "","PRINTING!"
+    elif not online:face,mood,event="sad","SAD","PRINTER OFF"
+    elif printing:face,mood,event="foxfound","EXCITED" if personality else "","PRINTING!"
     if not personality:
         mood=""
     d.rectangle((0,0,249,19),fill=0)
@@ -111,25 +124,10 @@ def render(state,rotation=180):
     d.text((188,4),"Q:{} P:{}".format(state.get("queue",0),state.get("printed",0)),
            font=font(8,True),fill=1)
     d.line((70,21,70,121),fill=0,width=1)
-    sprites=ROOT/"assets"/"wolves"
-    sprite=sprites/("wolf_"+face+".png")
-    if not sprite.exists():sprite=sprites/"wolf_idle.png"
-    if not personality:
-        d.text((12,48),"PRINT",font=font(12,True),fill=0)
-    elif sprite.exists():
-        from PIL import ImageOps
-        with Image.open(sprite) as original:
-            art=original.convert("RGBA")
-            white=Image.new("RGBA",art.size,"white")
-            white.alpha_composite(art)
-            artwork=ImageOps.grayscale(white.convert("RGB"))
-            artwork.thumbnail((65,77),Image.Resampling.LANCZOS)
-            bw=artwork.point(lambda level:255 if level>=155 else 0).convert("1")
-            img.paste(bw,((70-bw.width)//2,23+(77-bw.height)//2))
+    if personality:
+        img.paste(wolf(face,state.get("pose")),(0,24))
     else:
-        d.rectangle((4,24,66,95),outline=0,width=1)
-        d.text((12,54),"PET?",font=font(12,True),fill=0)
-        LOG.warning("Wolf sprite missing: fetch_collarpet_assets.sh")
+        d.text((12,48),"PRINT",font=font(12,True),fill=0)
     d.text((5,105),mood,font=font(9,True),fill=0)
     d.line((174,21,174,121),fill=0,width=1)
     # Middle: dynamic pet message, never another copy of READY / Q / P.
@@ -199,7 +197,8 @@ def snapshot(conf):
     except (OSError,ValueError):
         nfc_paired=False
         pair_armed=False
-    return {"guest_url":guest_print_url(conf),"challenge_code":code,
+    return {"pose":int(time.time()//POSE_SECONDS),
+            "guest_url":guest_print_url(conf),"challenge_code":code,
             "nfc_paired":nfc_paired,"pair_armed":pair_armed,
             "activity":activity, "printer_state":printer_state,
             "personality":status.get("pet_personality",conf.get("pet_personality",True)),
