@@ -90,27 +90,43 @@ class Epaper:
         self.send(0x18, bytes([0x80]))
         self.wait_ready()
 
-    def display(self, image):
+    def getbuffer(self, image):
+        """The picture as the panel stores it: 16 bytes per row, a set bit is white."""
         if image.size == (HEIGHT, WIDTH):
             image = image.rotate(90, expand=True)
         if image.size != (WIDTH, HEIGHT):
             raise ValueError(f"Image size must be {WIDTH}x{HEIGHT} or {HEIGHT}x{WIDTH}")
-        # Row pad to 16 bytes: 122 active pixels + 6 white padding pixels.
-        img = image.convert("1")
-        packed = bytearray()
-        for y in range(HEIGHT):
-            for x in range(0, 128, 8):
-                byte = 0
-                for bit in range(8):
-                    px = x + bit
-                    white = px >= WIDTH or img.getpixel((px,y)) != 0
-                    if white:
-                        byte |= 0x80 >> bit
-                packed.append(byte)
-        self.send(0x24, packed)
-        self.send(0x22, bytes([0xF7]))
+        # 122 active pixels + 6 white padding pixels.
+        padded = Image.new("1", (128, HEIGHT), 1)
+        padded.paste(image.convert("1"), (0, 0))
+        return padded.tobytes()
+
+    def write_memory(self, command, data):
+        """Fill one of the two picture memories, always from the first pixel."""
+        self.send(0x4E, bytes([0]))
+        self.send(0x4F, bytes([0, 0]))
+        self.send(command, data)
+
+    def refresh(self, sequence):
+        self.send(0x22, bytes([sequence]))
         self.send(0x20)
         self.wait_ready()
+
+    def displayPartBaseImage(self, data):
+        """Full, flashing refresh. Fills both memories, so quick refreshes can follow."""
+        self.write_memory(0x24, data)
+        self.write_memory(0x26, data)
+        self.refresh(0xF7)
+
+    def displayPartial(self, data, previous):
+        """Quick refresh: drives only pixels that differ between the two memories."""
+        self.send(0x3C, bytes([0x80]))  # keep the border still
+        self.write_memory(0x26, previous)
+        self.write_memory(0x24, data)
+        self.refresh(0xFF)
+
+    def display(self, image):
+        self.displayPartBaseImage(self.getbuffer(image))
 
     def sleep(self):
         self.send(0x10, bytes([0x01]))

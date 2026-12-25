@@ -83,7 +83,7 @@ DEFAULT = {
     "admin_token": "", "logo_enabled": True, "logo_width": 384,
     "subtitle": "Department of Unlicensed Howling",
     "default_amount": "350.00", "currency": "CHF",
-    "display": {"enabled": True, "rotation": 180, "refresh_interval_seconds": 90},
+    "display": {"enabled": True, "rotation": 180},
     "leds": {},  # optional strip, see LEDS.md; validated by led_strip.py
     "require_https_proxy": False,  # enable ONLY after trusted TLS proxy is online
 }

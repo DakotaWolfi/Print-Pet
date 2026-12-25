@@ -271,8 +271,8 @@ mood, basic printer/queue state, a QR for the current guest HTTP page, and
 `wolf_*.png` assets to the local `print_station/assets/wolves` directory.
 The display maps READY to `wolf_happy.png`, PRINTING to `wolf_startled.png`,
 and OFFLINE to `wolf_annoyed.png`, with `wolf_idle.png` as fallback.
-The e-paper refresh interval is usually 90 seconds, so transient printing
-can be too brief to catch visually. LEDs would need their own controller.
+The e-paper follows within a few seconds, so very short printing can still
+be too brief to catch visually. LEDs would need their own controller.
 
 Enable the challenge locally (config.json is private and not tracked):
 
@@ -580,11 +580,17 @@ message contents, or secrets:
 
 The real wolf PNGs come from `fetch_collarpet_assets.sh`; re-run it if
 `wolf_smug.png`, `wolf_social.png` or `wolf_listening.png` is absent.
-Events expire and automatically return to idle. The display checks for
-changes every 5 seconds but limits full-panel refreshes to **at most one
-per 25 seconds** (configurable via `display.activity_min_refresh_seconds`;
-minimum 20 seconds). Existing periodic refresh stays at >=60 seconds.
-This is deliberate for e-paper: fast animated expressions are not possible.
+Events expire and automatically return to idle. The display looks for
+changes every 2 seconds and uses the e-paper driver of the Collar Pet
+(`epaper_panel.py`), which remembers what every pixel shows:
+
+- Only changed pixels are driven, without flashing. Refreshes are at least
+  3 seconds apart (`display.activity_min_refresh_seconds`, minimum 2); a new
+  web code does not wait.
+- Changed pixels get a second push with the next change, or after 20 quiet
+  seconds, so no shadows stay behind.
+- The whole panel flashes only at the start and after an error. To clean it by
+  hand, restart the display service.
 
 The PT35 Print Pet Tk interface now follows the installed PT35
 `nfc_touch` dark colors: navy backgrounds, mint accent buttons,

@@ -11,7 +11,7 @@ import threading
 
 ROOT=Path(__file__).resolve().parent/".private"
 ALLOWED={"web","web_print","nfc","nfc_print","pair","printing","printed","error","receiving","processing"}
-# Every visible event outlives the default minimum 25s e-paper refresh
+# Every visible event lasts long enough to be noticed on the e-paper
 # (plus a 5s poll), so brief taps can still be displayed.
 DURATION={"web":40,"web_print":50,"nfc":40,"nfc_print":50,
           "pair":45,"printing":40,"printed":45,"error":60,"receiving":30,"processing":30}

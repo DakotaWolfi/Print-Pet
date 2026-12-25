@@ -8,6 +8,7 @@ import time
 import urllib.request
 from PIL import Image, ImageDraw, ImageFont
 from epaper_test import Epaper
+from epaper_panel import EpaperPanel
 import challenge
 from guest_access import authorize_url, code_required, guest_url as guest_print_url
 import friend
@@ -17,6 +18,9 @@ from draft_reaction import current as current_draft
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("fmi.display")
 W, H = 250, 122
+POLL = 2.0              # seconds between two looks at the station
+MIN_REFRESH = 3.0       # quick refreshes do not flash, so events may follow closely
+SETTLE_AFTER = 20.0
 
 def font(size, bold=False):
     suffix = "-Bold" if bold else ""
@@ -204,6 +208,43 @@ def snapshot(conf):
             "printer_ok":online,"queue":status.get("queue","?"),
             "printed":stats.get("printed","?"),"dry_run":status.get("dry_run",conf.get("dry_run",True))}
 
+def timing(conf):
+    """(rotation, shortest time between two refreshes)"""
+    setting = conf.get("display", {})
+    return (int(setting.get("rotation", 180)),
+            max(2, float(setting.get("activity_min_refresh_seconds", MIN_REFRESH))))
+
+
+class Screen:
+    """Decides when the panel is refreshed; epaper_panel.py decides how."""
+
+    def __init__(self, panel):
+        self.panel = panel
+        self.seen = None            # state and rotation on the panel
+        self.code = None
+        self.last_refresh = 0.0
+
+    def update(self, state, rotation, min_refresh, now):
+        """Returns "full", "quick", "settled" or "" when nothing was sent."""
+        wanted = (state, rotation)
+        waited = now - self.last_refresh
+        if wanted == self.seen:
+            # The picture stays: drive the last changes a second time, for full contrast.
+            if waited >= SETTLE_AFTER and self.panel.settle():
+                return "settled"
+            return ""
+        # A spent web code is replaced at once, together with its QR.
+        code_changed = state.get("challenge_code") != self.code
+        if self.seen is not None and not code_changed and waited < min_refresh:
+            return ""
+        self.seen = None            # after an error: try again
+        kind = self.panel.show(render(state, rotation))
+        self.seen, self.code = wanted, state.get("challenge_code")
+        if kind:
+            self.last_refresh = now
+        return kind
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--config",default=str(ROOT/"config.json"))
@@ -211,22 +252,14 @@ def main():
     p.add_argument("--once",action="store_true")
     args=p.parse_args()
     conf=json.loads(Path(args.config).read_text())
-    setting=conf.get("display",{})
-    rotation=int(setting.get("rotation",180))
-    delay=max(60,int(setting.get("refresh_interval_seconds",90)))
-    # Event changes are sampled quickly, but physical full-screen refreshes
-    # are capped to avoid constant e-paper flashing and excess wear.
-    min_refresh=max(20,int(setting.get("activity_min_refresh_seconds",25)))
+    rotation,min_refresh=timing(conf)
     logging.basicConfig(level=logging.INFO)
     if args.preview:
         render(snapshot(conf),rotation).save("/tmp/fmi-print-display.png")
         print("Saved /tmp/fmi-print-display.png")
         return
     with Epaper() as epd:
-        last_frame=None
-        last_refresh=0.0
-        last_periodic=0.0
-        last_challenge_code=None
+        screen=Screen(EpaperPanel(lambda: epd))
         last_ndef=None
         next_ndef_attempt=0
         while True:
@@ -234,21 +267,9 @@ def main():
                 # Admin settings use atomic writes. Reload the web-code and
                 # pet-commentary toggles without restarting this service.
                 conf=json.loads(Path(args.config).read_text())
-                setting=conf.get("display",{})
-                rotation=int(setting.get("rotation",180))
-                delay=max(60,int(setting.get("refresh_interval_seconds",90)))
-                min_refresh=max(20,int(setting.get("activity_min_refresh_seconds",25)))
+                rotation,min_refresh=timing(conf)
                 state=snapshot(conf)
-                frame=render(state,rotation)
-                frame_bytes=frame.tobytes()
                 now=time.monotonic()
-                changed=(frame_bytes!=last_frame)
-                code_changed=(last_challenge_code is not None and
-                              state.get("challenge_code")!=last_challenge_code)
-                # Numeric code and its QR are one frame. Prioritize a spent
-                # code, keeping the normal refresh cap for other transitions.
-                due = changed and (last_frame is None or code_changed or
-                                   now-last_periodic>=delay or now-last_refresh>=min_refresh)
                 if conf.get("nfc_auto_update") and state.get("guest_url") and conf.get("nfc_i2c_bus") is not None:
                     ndef = (int(conf["nfc_i2c_bus"]), state["guest_url"])
                     if ndef != last_ndef and now >= next_ndef_attempt:
@@ -259,18 +280,13 @@ def main():
                         except Exception:
                             next_ndef_attempt = now + 60
                             LOG.exception("Could not synchronize ST25DV16K guest URL")
-                if due:
-                    epd.init()
-                    epd.display(frame)
-                    epd.sleep()
-                    last_frame=frame_bytes
-                    last_refresh=now
-                    last_periodic=now
-                    last_challenge_code=state.get("challenge_code")
-                    LOG.info("Displayed printer state %s", state["printer_state"])
+                kind=screen.update(state,rotation,min_refresh,now)
+                if kind in ("full","quick"):
+                    LOG.info("Displayed printer state %s (%s refresh)", state["printer_state"], kind)
             except Exception:
                 LOG.exception("Display update failed")
+                time.sleep(5)
             if args.once:break
-            time.sleep(5)
+            time.sleep(POLL)
 
 if __name__=="__main__": main()
