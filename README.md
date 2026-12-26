@@ -2,6 +2,10 @@
 
 A receipt printer kiosk with a personality: guests print fines, texts, pictures and memes on an Epson receipt printer, from a web page or over NFC. A wolf on an e-paper display and an LED strip show what it is up to. Runs on an Orange Pi Zero 3W.
 
+![Print Pet with its LED strip lit, the Collar Pet sitting on top and the PT35 handheld beside it](docs/images/family.jpg)
+
+*The Print Pet with the Collar Pet on top and the PT35 handheld beside it.*
+
 - [Print station: setup and operation](print_station/README.md)
 - [Creative Freedom: Receipt Designer and Meme Studio](print_station/CREATIVE_FREEDOM.md)
 - [Creative Receipts: printer, guest tools, authorization, deployment](print_station/CREATIVE_RECEIPTS.md)
@@ -28,6 +32,19 @@ On the PT35: clone this repository to `~/print-pet`, then run `bash ~/print-pet/
 The checkout is `/home/jenna/print-pet`. `main` is what the station should run: it checks for updates every 30 minutes, and only while `main` is checked out. Try new things on a branch.
 
 Tests: `python -m unittest discover -s tests` in `print_station`.
+
+## Pictures
+
+| | |
+|---|---|
+| ![Front of the Print Pet, the wolf on its display greets the Collar Pet](docs/images/front.jpg) | ![LED strip along the side and front edge](docs/images/led-strip.jpg) |
+| The wolf greets the Collar Pet, with a heart above its head. The NFC tag is under the symbol. | The LED strip runs along the side and the front. |
+| ![Collar Pet on top of the Print Pet, both showing their wolf](docs/images/collar-pet-visit.jpg) | ![Orange Pi on the back with the wires to display, NFC tag and LED strip](docs/images/back-wiring.jpg) |
+| Two wolves: the Collar Pet's display above, the Print Pet's below. | The Orange Pi sits on the back of the printer. |
+
+![Underside of the printer with the cables between the Orange Pi and the printer](docs/images/underside.jpg)
+
+*Short cables connect the Orange Pi to the printer.*
 
 ## History
 
