@@ -6,6 +6,8 @@ A receipt printer kiosk with a personality: guests print fines, texts, pictures 
 
 *The Print Pet with the Collar Pet on top and the PT35 handheld beside it.*
 
+**Held together by hopes, dreams and about 3 sticks of hot glue.** XD
+
 - [Print station: setup and operation](print_station/README.md)
 - [Creative Freedom: Receipt Designer and Meme Studio](print_station/CREATIVE_FREEDOM.md)
 - [Creative Receipts: printer, guest tools, authorization, deployment](print_station/CREATIVE_RECEIPTS.md)
