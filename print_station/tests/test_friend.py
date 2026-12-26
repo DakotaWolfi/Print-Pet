@@ -38,6 +38,18 @@ class FriendTest(unittest.TestCase):
         self.nearby.heard([], 1080)
         self.assertFalse(self.nearby.near or self.path.exists())
 
+    def test_a_new_mood_shows_at_once(self):
+        self.nearby.at_once(*said("startled"), 1000)            # arriving waits for the whole burst
+        self.assertIsNone(friend.current(1000))
+        self.nearby.heard([said("happy")], 1001)
+        self.nearby.at_once(*said("startled"), 1002)
+        self.assertEqual(friend.current(1002)["mood"], "startled")
+        self.nearby.at_once(*said("curious", -95), 1003)        # too far away
+        self.nearby.at_once(-60, bytes([9, 0]), 1003)
+        self.assertEqual(friend.current(1003)["mood"], "startled")
+        self.nearby.at_once(-50, bytes([1, friend.QUIET]), 1004)
+        self.assertIsNone(friend.current(1004))
+
     def test_stealth_and_foreign_data(self):
         for data in (b"", b"\x01", bytes([9, 0]), bytes([1, 200])):
             self.nearby.heard([(-50, data)], 1000)

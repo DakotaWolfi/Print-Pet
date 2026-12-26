@@ -45,6 +45,8 @@ HELLO_SECONDS = 15
 # Bluetooth and Wi-Fi share one antenna and guests print over Wi-Fi: listen in
 # short bursts, and not at all while a receipt is on its way.
 LISTEN_SECONDS, REST_SECONDS = 3, 7
+# Start again every second: measured on the station, that hears three times as much.
+LISTEN_AGAIN_SECONDS = 1
 REST_NEAR_SECONDS = 2           # follow its moods quickly while nobody prints
 BUSY = ("busy", "printing")
 
@@ -99,6 +101,12 @@ class Nearby:
             temp.write_text(json.dumps({"at": self.seen, "since": self.since, "mood": self.mood}), encoding="ascii")
             os.chmod(temp, 0o644)
             temp.replace(self.path)
+
+    def at_once(self, rssi, data, now):
+        """A single broadcast. A new mood of the collar next to us does not wait for the end
+        of the burst. Arriving does: one broadcast says little about the distance."""
+        if self.near and data != bytes([VERSION, MOODS.index(self.mood)]):
+            self.heard([(rssi, data)], now)
 
     def wait(self, now):
         """We do not listen while a receipt is on its way. That is no sign that the collar left."""
@@ -185,6 +193,7 @@ async def run(config):
         data = advertised.service_data.get(COLLAR_UUID)
         if data is not None:
             heard.append((advertised.rssi, bytes(data)))
+            nearby.at_once(advertised.rssi, bytes(data), time.time())
 
     try:
         while bus.connected and not advert.released:
@@ -196,8 +205,9 @@ async def run(config):
             if state in BUSY:
                 nearby.wait(time.time())
             else:
-                async with BleakScanner(callback):
-                    await asyncio.sleep(LISTEN_SECONDS)
+                for _ in range(LISTEN_SECONDS // LISTEN_AGAIN_SECONDS):
+                    async with BleakScanner(callback):
+                        await asyncio.sleep(LISTEN_AGAIN_SECONDS)
                 nearby.heard(list(heard), time.time())
             await asyncio.sleep(2 if state in BUSY else REST_NEAR_SECONDS if nearby.near else REST_SECONDS)
         raise RuntimeError("Bluetooth service went away")

@@ -30,7 +30,7 @@ sudo systemctl disable --now fmi-print-friend
 
 `friend.py` runs on its own with low priority. Both pets broadcast two bytes each, a version and a state or mood. They never pair or connect, and nothing about guests or receipts is sent. In stealth the collar says "not here".
 
-Bluetooth and Wi-Fi share one antenna, and guests print over Wi-Fi. So it listens only 3 seconds out of 10, and not at all while a receipt is received or printed. Arriving is noticed within about 10 seconds, leaving after 45.
+Bluetooth and Wi-Fi share one antenna, and guests print over Wi-Fi. So it listens only 3 seconds out of 10, and not at all while a receipt is received or printed. Arriving is noticed within about 10 seconds, leaving after 45. A new mood of a collar that is already here shows as soon as its broadcast is heard. Some broadcasts still get lost next to the Wi-Fi.
 
 | Broadcast | Service data UUID | Bytes |
 | --- | --- | --- |
