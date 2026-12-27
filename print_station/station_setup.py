@@ -59,8 +59,10 @@ def text(value, name, low, high):
     return value
 
 
-def profile(request, ident):
-    """Contents of a key file. The password goes only in there, never on a command line."""
+def profile(request, ident, owe=False):
+    """Contents of a key file. The password goes only in there, never on a command line.
+
+    owe: for an open network, ask for Enhanced Open (encrypted, still without a password)."""
     ssid = text(request.get("ssid"), "Wi-Fi name", 1, 32)
     kind = request.get("kind")
     if kind not in KINDS:
@@ -68,6 +70,8 @@ def profile(request, ident):
     lines = ["[connection]", f"id={ident}", f"uuid={uuid.uuid4()}", "type=wifi", f"interface-name={WIFI}",
              "autoconnect-priority=10", "", "[wifi]", "mode=infrastructure",
              "ssid=" + "".join(f"{byte};" for byte in ssid.encode("utf-8")), "hidden=true"]
+    if kind == "open" and owe:
+        lines += ["", "[wifi-security]", "key-mgmt=owe", "pmf=3"]
     if kind == "password":
         secret = text(request.get("password"), "Password", 8, 63)
         lines += ["", "[wifi-security]", "key-mgmt=wpa-psk", "psk=" + escape(secret)]
@@ -113,12 +117,10 @@ def scan(wifi=WIFI, limit=8, rescan="yes"):
     return [[ssid, signal, kind] for ssid, (signal, kind) in found]
 
 
-def connect(request, profiles=None):
-    """Try the new Wi-Fi. If it does not work, remove it and return to the previous one."""
-    profiles = profiles or PROFILES
+def attempt(request, profiles, owe):
+    """Make a profile and connect with it. Returns its name, or removes it again and raises."""
     ident = PREFIX + uuid.uuid4().hex[:8]
-    contents = profile(request, ident)
-    previous, _ = active()
+    contents = profile(request, ident, owe)
     path = profiles / (ident + ".nmconnection")
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as out:
         out.write(contents)
@@ -127,12 +129,53 @@ def connect(request, profiles=None):
         run("nmcli", "--wait", str(CONNECT_SECONDS), "connection", "up", "id", ident, timeout=CONNECT_SECONDS + 10)
         if not address():
             raise RuntimeError("Connected, but got no address")
-    except (OSError, RuntimeError) as exc:
-        LOG.warning("New Wi-Fi failed: %s", exc)
+    except (OSError, RuntimeError):
         try:
             run("nmcli", "connection", "delete", "id", ident)
         except (OSError, RuntimeError):
             path.unlink(missing_ok=True)
+        raise
+    return ident
+
+
+def log_sight(ssid):
+    """The PT35 searches with its own radio. Note what the station's radio sees of the network."""
+    try:
+        lines = run("nmcli", "-t", "-f", "SSID,CHAN,SIGNAL,SECURITY", "device", "wifi", "list",
+                    "ifname", WIFI, "--rescan", "no", timeout=30).splitlines()
+        seen = [" ".join(split(line)[1:]) for line in lines if split(line)[0] == ssid]
+        LOG.warning("Seen by the station (channel, signal, security): %s", "; ".join(seen[:5]) or "nothing")
+    except (OSError, RuntimeError) as exc:
+        LOG.warning("Could not look for the network: %s", exc)
+
+
+def failure(errors, kind):
+    """What to tell the owner. A network that was found says more than one that was not."""
+    found = [error for error in errors if "could not be found" not in error]
+    if not found:
+        return "the station does not find this network"
+    if re.search("secret|timeout|activation failed", found[-1], re.I):
+        return "no answer from the network" if kind == "open" else "wrong password or not in range"
+    return found[-1]
+
+
+def connect(request, profiles=None):
+    """Try the new Wi-Fi. If it does not work, remove it and return to the previous one.
+
+    A network without a password may be Enhanced Open (OWE), which a plain open profile
+    never finds, or really open. The name does not tell, so the encrypted one goes first."""
+    profiles = profiles or PROFILES
+    previous, _ = active()
+    ident, errors = "", []
+    for owe in (True, False) if request.get("kind") == "open" else (False,):
+        try:
+            ident = attempt(request, profiles, owe)
+            break
+        except (OSError, RuntimeError) as exc:
+            LOG.warning("New Wi-Fi failed%s: %s", " with OWE" if owe else "", exc)
+            errors.append(str(exc))
+    if not ident:
+        log_sight(request["ssid"])
         back = ""
         if previous:
             try:
@@ -140,8 +183,7 @@ def connect(request, profiles=None):
                 back = " Back on the previous Wi-Fi."
             except (OSError, RuntimeError):
                 back = " The previous Wi-Fi is not here either."
-        reason = "wrong password or not in range" if re.search("secret|timeout|activation failed", str(exc), re.I) else str(exc)
-        raise RuntimeError(f"Could not connect: {reason}.{back}") from None
+        raise RuntimeError(f"Could not connect: {failure(errors, request.get('kind'))}.{back}")
     # Older profiles made here for the same network would only compete with this one.
     ssid = request["ssid"]
     for line in run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show").splitlines():

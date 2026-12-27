@@ -125,6 +125,37 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(self.nmcli.gone[0].startswith("printpet-"))
         self.assertIn("https://192.168.200.7 {", self.caddy.read_text())
 
+    def open_wifi(self, joins):
+        """Connect to an open network that lets in only profiles for which joins(contents) is true."""
+        tried = []
+        def run(*command, timeout=10):
+            if " up " in " ".join(command) and command[-1] != "home":
+                contents = (self.folder / (command[-1] + ".nmconnection")).read_text(encoding="utf-8")
+                tried.append("key-mgmt=owe" in contents)
+                if not joins(contents):
+                    raise RuntimeError("Error: Connection activation failed: The Wi-Fi network could not be found")
+            return self.nmcli(*command, timeout=timeout)
+        with patch.object(station_setup, "run", run):
+            code, said = self.pt35({"do": "wifi", "ssid": "40C3-open", "kind": "open"})
+        return code, said, tried
+
+    def test_enhanced_open(self):
+        code, said, tried = self.open_wifi(lambda contents: "key-mgmt=owe\npmf=3\n" in contents)
+        self.assertEqual((code, said[-1]["connected"], tried), (0, True, [True]))
+
+    def test_plain_open_after_enhanced_open(self):
+        code, said, tried = self.open_wifi(lambda contents: "[wifi-security]" not in contents)
+        self.assertEqual((code, said[-1]["connected"], tried), (0, True, [True, False]))
+        self.assertTrue(self.nmcli.gone[0].startswith("printpet-"))
+
+    def test_open_wifi_that_is_not_there(self):
+        code, said, tried = self.open_wifi(lambda contents: False)
+        self.assertEqual((code, tried, self.nmcli.current), (2, [True, False], "home"))
+        self.assertIn("does not find this network", said[-1]["error"])
+        self.assertIn("Back on the previous", said[-1]["error"])
+        self.assertNotIn("password", said[-1]["error"])
+        self.assertEqual(len(self.nmcli.gone), 2)
+
     def test_only_own_profiles_are_removed_and_the_cable_is_left_alone(self):
         self.pt35(WIFI)
         self.assertTrue(all(name.startswith("printpet-") for name in self.nmcli.gone))
