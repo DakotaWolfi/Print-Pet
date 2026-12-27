@@ -74,6 +74,7 @@ DEFAULT = {
     "cut_mode": "",  # empty preserves previous cut checkbox
     "graphics_mode": "modern", "print_area_dots": 512, "print_margin_left": 0,
     "confirm_print": True,
+    "low_power_print": False,  # slower, with lower current peaks, for a weak printer supply
     "pass_max_prints": 3, "pass_duration_minutes": 10,
     "max_message_chars": 160, "max_jobs_per_hour_per_ip": 6,
     "global_min_interval_seconds": 10, "max_queue": 8,
@@ -156,7 +157,8 @@ def validate_settings(conf):
     conf["logo_width"] = int(conf["logo_width"])
     if conf["logo_width"] not in (256, 384, 512):
         raise ValueError("Logo width must be 256, 384 or 512 dots")
-    for toggle in ("cut", "dry_run", "logo_enabled", "challenge_enabled", "pet_draft_reactions", "pet_personality", "confirm_print"):
+    for toggle in ("cut", "dry_run", "logo_enabled", "challenge_enabled", "pet_draft_reactions", "pet_personality", "confirm_print",
+                   "low_power_print"):
         if type(conf[toggle]) is not bool:
             raise ValueError("Invalid " + toggle)
     mac = conf["printer_mac"]
@@ -633,6 +635,8 @@ def send_printer(data, conf):
         if printer_recovery_required():
             raise printer_status.PrinterError("recovery_required")
         raw = b"\x1b@\x1dP" + bytes([graphics.DPI, graphics.DPI]) + receipt_layout.NATIVE_CODEPAGE
+        if conf.get("low_power_print"):
+            raw += graphics.LOW_POWER
         left, width = receipt_layout.dimensions(conf)
         if (left, width) != (0, graphics.HEAD_WIDTH):
             raw += receipt_layout.area(left, width)
@@ -654,6 +658,8 @@ def send_printer(data, conf):
         # Allow for mechanical processing and TCP backpressure on studio rolls.
         studio_dots = conf.get("studio_print_dots", 0)
         print_budget = 18 + studio_dots * 25.4 / graphics.DPI / 30
+        if conf.get("low_power_print"):
+            print_budget += graphics.LOW_POWER_EXTRA_SECONDS
         with conn:
             conn.settimeout(print_budget - 8)
             # Persist before the first print byte. No fallback or retry after

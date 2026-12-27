@@ -57,6 +57,7 @@
   "challenge_enabled": false,
   "graphics_mode": "modern",
   "confirm_print": true,
+  "low_power_print": false,
   "cut_mode": "partial",
   "print_area_dots": 512,
   "print_margin_left": 0,

@@ -16,6 +16,10 @@ MAX_MASK_PNG = 3 * HEAD_WIDTH * MAX_HEIGHT + 16 * 1024
 ALIGNMENTS = {"left": 0, "center": 1, "right": 2}
 REALTIME_PREFIX = re.compile(rb"\x10(?=[\x04\x05\x14]|$)")
 PRINT_BUFFER = b"\x1d(L\x02\x0002"
+# GS ( K: slowest print speed, and each row heated in two parts. This lowers the
+# current peaks for a weak 24 V supply. ESC @ and switching off undo both.
+LOW_POWER = b"\x1d(K\x02\x002\x01" + b"\x1d(K\x02\x00a\x02"
+LOW_POWER_EXTRA_SECONDS = 30
 
 
 def guard_raster_pixels(data):
