@@ -6,7 +6,7 @@ For the current two-editor workflow and per-pass controls, see [Creative Freedom
 
 - The Custom Receipt editor can crop, rotate, flip, adjust and dither photos. It supports text formatting, two-column pairs, frames, dividers, QR Code, Code 128, DataMatrix, EAN-13 and Aztec.
 - Epson buffered raster graphics are the default. Legacy raster remains an administrator setting for compatibility.
-- The HTTPS administrator page shows printer diagnostics, feed and cut modes, and individually revocable print passes. A new pass defaults to three jobs and ten minutes.
+- The HTTPS administrator page shows printer diagnostics, feed and cut modes, and individually revocable print passes. A new pass defaults to three jobs and ten minutes. While no code is required, passes are ignored and keep their prints.
 - Guests can scan the e-paper display to fill the one-use code. The NFC guest link stays stable. Paired PT35 owner printing continues to use its encrypted pairing and authenticated mailbox.
 - The Ethernet setup tool supports adapter replacement with an explicit selection, dry run and backup.
 

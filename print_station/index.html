@@ -513,7 +513,7 @@ async function refresh(){
   refreshPlayground(data);
   $('#printer-recovery-warning').hidden=!data.printer_recovery_required;
   $('#printer-recovered').hidden=!data.printer_recovery_required;
-  $('#challenge-panel').hidden=!data.challenge_enabled&&!$('#print-pass').value;
+  $('#challenge-panel').hidden=!data.challenge_enabled;
   $('#code-label').hidden=!data.challenge_enabled;
   $('#challenge-instructions').hidden=!data.challenge_enabled;
   if(!data.challenge_enabled)$('#challenge-code').value='';

@@ -1546,6 +1546,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403, {"error": "Local-network access only"})
             pass_value = payload.get("print_pass", "")
             entered = payload.get("challenge_code", "")
+            if not guest_access.code_required(self.conf):
+                pass_value = ""  # nobody needs a pass now, so do not check it or use it up
             if not nfc_owner and pass_value != "":
                 print_pass.digest(pass_value)  # reject malformed or obsolete legacy passes
             if not calibration and not nfc_owner and not pass_value and guest_access.code_required(self.conf):

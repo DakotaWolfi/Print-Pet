@@ -154,6 +154,8 @@ class PassHTTPTests(unittest.TestCase):
             return response.status, json.load(response)
 
     def issue(self):
+        """A pass counts only while a code is required."""
+        self.conf["challenge_enabled"] = True
         status, data = self.request("/api/bypass", {}, admin=True)
         self.assertEqual(status, 201)
         return data
@@ -297,7 +299,7 @@ class PassHTTPTests(unittest.TestCase):
             self.request("/api/missing")
             self.assertTrue(stderr.write.called)
 
-    def test_default_three_and_expired_pass_with_challenge_disabled(self):
+    def test_default_three_and_expired_pass(self):
         issued = self.issue()
         self.assertEqual(issued["remaining"], 3)
         data = {**self.fine, "print_pass": issued["token"]}
@@ -310,7 +312,16 @@ class PassHTTPTests(unittest.TestCase):
         receipt_store.issue_pass(expired, 3, 600, now=time.time() - 601)
         status, error = self.request("/api/print", {**self.fine,"print_pass":expired})
         self.assertEqual((status, error["code"]), (403, "pass_expired"))
-        self.assertEqual(self.request("/api/print", self.fine)[0], 202)
+
+    def test_pass_is_left_alone_while_no_code_is_required(self):
+        token = self.issue()["token"]
+        self.conf["challenge_enabled"] = False
+        for value in (token, token, "outdated"):
+            self.assertEqual(self.request("/api/print", {**self.fine, "print_pass": value})[0], 202)
+        self.assertEqual(receipt_store.passes()[0]["remaining"], 3)
+        self.conf["challenge_enabled"] = True
+        self.assertEqual(self.request("/api/print", {**self.fine, "print_pass": token})[0], 202)
+        self.assertEqual(receipt_store.passes()[0]["remaining"], 2)
 
     def test_invalid_input_and_full_queue_do_not_consume_pass(self):
         token = self.issue()["token"]
@@ -339,6 +350,7 @@ class PassHTTPTests(unittest.TestCase):
         self.assertEqual((status, record["maximum"], record["expires"]), (201, 4, 0))
         self.assertEqual(self.conf["pass_max_prints"], 3)
         self.assertEqual(self.conf["pass_duration_minutes"], 10)
+        self.conf["challenge_enabled"] = True
         self.assertEqual(self.request("/api/print", {**self.fine, "print_pass": record["token"]})[0], 202)
         self.assertEqual(receipt_store.passes()[0]["remaining"], 3)
 
