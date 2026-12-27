@@ -44,12 +44,19 @@ def wifi_network():
 
 
 def is_event_guest(address, conf):
-    """Somebody on the same Wi-Fi network, while the owner has the guest switch on."""
+    """Somebody on the same Wi-Fi network, while the owner has the guest switch on.
+
+    A big event spreads one Wi-Fi over many networks. event_networks names the whole range;
+    it counts only while the station itself is in it, so it opens nothing anywhere else."""
     if not conf.get("event_guests"):
         return False
     try:
         address, network = ipaddress.ip_address(address), wifi_network()
-        return network is not None and address in network
+        if network is None:
+            return False
+        ranges = [ipaddress.ip_network(entry) for entry in conf.get("event_networks", [])]
+        return address in network or any(
+            address in wide and network.version == wide.version and network.subnet_of(wide) for wide in ranges)
     except (ValueError, TypeError):
         return False
 

@@ -9,6 +9,7 @@
     "10.0.0.0/8",
     "172.16.0.0/12"
   ],
+  "event_networks": [],
   "public_base_url": "",
   "nfc_url": "",
   "printer_host": "10.88.77.30",

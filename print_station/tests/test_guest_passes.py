@@ -241,6 +241,23 @@ class PassHTTPTests(unittest.TestCase):
         self.assertEqual(self.visitor(guest)[0], 403)
         self.assertEqual(self.visitor("192.168.1.5", "/api/print", self.fine)[0], 202)
 
+    def test_event_range_reaches_guests_in_other_parts_of_the_event(self):
+        self.event("151.218.232.0/22")
+        self.conf["event_networks"] = ["151.218.0.0/16"]
+        guest, outside = "151.218.131.197", "151.219.0.1"
+        self.assertEqual(self.visitor(guest)[0], 403)       # the switch is still off
+        self.switch(True)
+        self.assertEqual(self.visitor(guest)[0], 200)
+        self.assertEqual(self.visitor(guest, "/api/print", self.fine)[1]["code"], "guest_code_invalid")
+        self.assertEqual(self.visitor(guest, "/api/settings")[0], 403)
+        self.assertEqual(self.visitor(outside)[0], 403)
+
+    def test_event_range_counts_only_while_the_station_is_in_it(self):
+        self.event("203.0.113.0/24")
+        self.conf["event_networks"] = ["151.218.0.0/16"]
+        self.switch(True)
+        self.assertEqual(self.visitor("151.218.131.197")[0], 403)
+
     def test_event_switch_belongs_to_the_paired_pt35(self):
         self.event()
         for request in (lambda: self.request("/api/event-guests", {"on": True}),

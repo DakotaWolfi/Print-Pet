@@ -63,6 +63,7 @@ DEFAULT = {
     "nfc_i2c_bus": None, "nfc_auto_update": False,
     "challenge_enabled": False,
     "event_guests": False,  # let the station's own Wi-Fi network in, always with the display code
+    "event_networks": [],   # whole address ranges of events, for event_guests while the station is in them
     "pet_draft_reactions": True,
     "pet_personality": True,
     "cutter_allowance_mm": 0,
@@ -212,6 +213,10 @@ def load_config(path=CONFIG_FILE):
     validate_settings(conf)
     for net in conf["local_networks"]:
         ipaddress.ip_network(net, strict=False)
+    if not isinstance(conf["event_networks"], list):
+        raise ValueError("event_networks must be a list")
+    for net in conf["event_networks"]:
+        ipaddress.ip_network(net)
     if conf["access_mode"] in ("public", "both") and not conf["public_base_url"].startswith("https://"):
         raise ValueError("Public mode requires public_base_url with https://")
     if conf["public_base_url"]:
