@@ -258,7 +258,9 @@ After a successful manual write and phone tap test, set
 `"nfc_i2c_bus": BUS, "nfc_auto_update": true` in config.json and restart
 `fmi-print-display.service`. The display service will only reprogram when
 the URL differs, minimizing EEPROM wear. The QR and tag then share the same
-guest HTTP address, even as wlan0 changes IP.
+guest HTTP address, even as wlan0 changes IP. The chip refuses EEPROM writes
+while the PT35 mailbox is on, so `nfc_tag.py` pauses the mailbox for about half
+a second and switches it on again.
 
 ## Print Pet and physical-presence challenge (optional)
 
