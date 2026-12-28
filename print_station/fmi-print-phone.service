@@ -1,0 +1,27 @@
+[Unit]
+Description=FMI Print Pet phone line (SIP, optional)
+# Only an order. Nothing depends on this service, printing least of all.
+Wants=network-online.target
+After=network-online.target fmi-print-station.service
+
+[Service]
+Type=simple
+User=jenna
+WorkingDirectory=/home/jenna/print-pet/print_station
+ExecStart=/usr/bin/python3 /home/jenna/print-pet/print_station/phone.py
+Restart=always
+RestartSec=30
+# Printing, display and lights always come first.
+Nice=10
+CPUWeight=20
+MemoryMax=1500M
+OOMScoreAdjust=900
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+# Only for the one-print pass in the station's database.
+ReadWritePaths=/home/jenna/print-pet/print_station
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
