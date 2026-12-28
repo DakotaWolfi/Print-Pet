@@ -55,6 +55,10 @@ COLLAR = "collar"
 
 FAULTS = {"paper_empty", "cover_open", "printer_error", "recovery_required",
           "adapter_unavailable", "printer_unreachable", "printer_offline"}
+# Drawn over the normal animation, which stays visible where the warning effect is dark.
+WARNINGS = {"paper_low", "paper_empty", "error", "fault"}
+# The LEDs share the power supply with the printer, so nothing flashes on top of these.
+PRINTING = {"printing", "processing", "web_print", "nfc_print"}
 # mode: (label, default effect, default colour)
 MODES = {
     "idle": ("Ready", "breathe", "#003c5a"),
@@ -67,10 +71,10 @@ MODES = {
     "processing": ("Checking artwork", "rainbow", "#ffffff"),
     "printing": ("Printing", "run", "#ffffff"),
     "printed": ("Printed", "twinkle", "#00ff28"),
-    "paper_low": ("Paper low", "breathe", "#a05000"),
-    "paper_empty": ("Paper empty", "breathe", "#ff4600"),
+    "paper_low": ("Paper low", "alert", "#ff7800"),
+    "paper_empty": ("Paper empty", "alert", "#ff2800"),
     "error": ("Print error", "heartbeat", "#ff0000"),
-    "fault": ("Printer fault", "breathe", "#ff0000"),
+    "fault": ("Printer fault", "alert", "#ff0000"),
     "offline": ("Station not answering", "steady", "#3c1900"),
     # Only while the station is idle. White stands for the colour of the collar's mood.
     "friend_hello": ("Collar Pet arrives", "confetti", "#ffffff"),
@@ -98,6 +102,12 @@ def heartbeat(t, i, n):
     return max(.1, *(math.exp(-((beat - at) / .09) ** 2) for at in (.15, .45)))
 
 
+def alert(t, i, n):
+    """Two soft flashes from the middle to both ends, then a pause. Dark in between."""
+    beat = t % 4 - .5 * abs(2 * i - n + 1) / n
+    return max(math.exp(-((beat - at) / .16) ** 2) for at in (.4, 1.1))
+
+
 def sparkle(t, i):
     """Brightness of one LED that lights up now and then, and a number naming that flash."""
     t = t / 1.6 + noise(i, 1)
@@ -120,6 +130,7 @@ SHADES = {
     "steady": ("Steady", lambda t, i, n: 1),
     "breathe": ("Breathe", lambda t, i, n: .15 + .85 * swing(t / 4)),
     "heartbeat": ("Heartbeat", heartbeat),
+    "alert": ("Warning flashes", alert),
     "blink": ("Slow blink", lambda t, i, n: 1 if t % 1.6 < .8 else .06),
     "run": ("Running light", lambda t, i, n: max(.06, 1 - (t / 3 * n - i) % n / max(4, n // 4))),
     "wag": ("Tail wag", lambda t, i, n: max(.06, 1 - abs(i - swing(t / 2) * (n - 1)) / max(3, n / 8))),
@@ -192,6 +203,35 @@ def choose_mode(status, activity, collar=None):
     if collar:
         return "friend_hello" if collar["hello"] else "friend"
     return "idle"
+
+
+def choose_scene(status, activity, collar=None):
+    """(mode, normal mode below it). The second is None unless a warning is drawn over it."""
+    mode = choose_mode(status, activity, collar)
+    if status is None:
+        return mode, None
+    if mode in WARNINGS:
+        if activity in MODES and activity != "idle" and activity not in WARNINGS:
+            return mode, activity
+        calm = {**status, "printer_state": "ready", "printing": False, "paper_near_end": False}
+        return mode, choose_mode(calm, "idle", collar)
+    if status.get("paper_near_end") is True and mode not in PRINTING:
+        return "paper_low", mode
+    return mode, None
+
+
+def compose(shown, seconds, count):
+    """One frame of a look. With "under", a warning blends into the normal animation."""
+    frame = render(shown["effect"], shown["colour"], seconds, count)
+    under = shown.get("under")
+    if not under or shown["effect"] not in SHADES:
+        return frame
+    shade, colour = SHADES[shown["effect"]][1], bytes.fromhex(shown["colour"][1:])
+    mixed = []
+    for index, normal in enumerate(render(under["effect"], under["colour"], seconds, count)):
+        level = max(0, min(1, shade(seconds, index, count)))
+        mixed.append(tuple(int(a * (1 - level) + b * level) for a, b in zip(normal, colour)))
+    return mixed
 
 
 def render(effect, colour, seconds, count):
@@ -341,7 +381,7 @@ class Monitor(threading.Thread):
         super().__init__(daemon=True)
         self.config = Path(config)
         self.stop = stop
-        self.mode = "offline"
+        self.mode, self.under = "offline", None
         self.preview = None
         self.collar = None
         self.changed = self.config.stat().st_mtime_ns
@@ -370,21 +410,27 @@ class Monitor(threading.Thread):
         except (OSError, ValueError):
             status = None
         self.collar = friend.current()
-        self.mode = choose_mode(status, pet_activity(), self.collar)
+        self.mode, self.under = choose_scene(status, pet_activity(), self.collar)
 
-    def scene(self):
-        """(name, look, options) to show right now."""
-        options, preview, mode = self.options, self.preview, self.mode
-        if preview:
-            return "preview", preview, options
-        if not options["enabled"]:
-            return "off", look("off", "#000000"), options
-        shown = options["states"][mode]
-        collar = self.collar
+    def dressed(self, mode):
+        """The look chosen for a mode, with the mood of the collar filled in."""
+        shown, collar = self.options["states"][mode], self.collar
         if collar and shown["effect"] == COLLAR:
             shown = {**shown, "effect": f"{COLLAR} {collar['mood']}"}
         elif collar and mode.startswith("friend") and shown["colour"] == "#ffffff":
             shown = {**shown, "colour": friend.COLOURS[collar["mood"]]}
+        return shown
+
+    def scene(self):
+        """(name, look, options) to show right now."""
+        options, preview, mode, under = self.options, self.preview, self.mode, self.under
+        if preview:
+            return "preview", preview, options
+        if not options["enabled"]:
+            return "off", look("off", "#000000"), options
+        shown = self.dressed(mode)
+        if under:
+            shown = {**shown, "under": self.dressed(under)}
         return mode, shown, options
 
     def run(self):
@@ -413,7 +459,7 @@ def animate(strip, get_scene, stop):
         if not quiet and elapsed > MOTION_SECONDS:
             elapsed = MOTION_SECONDS
             effect = "steady" if effect in SHADES else effect
-        data = strip.prepare(render(effect, shown["colour"], elapsed * options["speed"], options["count"]))
+        data = strip.prepare(compose({**shown, "effect": effect}, elapsed * options["speed"], options["count"]))
         if data != sent or now - sent_at >= REFRESH_SECONDS:
             strip.write(data)
             sent, sent_at = data, now

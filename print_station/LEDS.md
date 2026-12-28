@@ -61,10 +61,14 @@ The strip shares the Pi's power supply. All 76 LEDs at full white could take up 
 | NFC tap / NFC receipt / pairing | Purple tail wag / purple fill / purple theatre lights |
 | Receiving / checking artwork | Teal running light / rainbow |
 | Printing / printed | White running light / green twinkle |
-| Paper low / paper empty | Breathing amber / orange |
-| Print error / printer fault | Red heartbeat / breathing red |
+| Paper low / paper empty | Amber / orange warning flashes over the normal light |
+| Print error / printer fault | Red heartbeat / red warning flashes over the normal light |
 | Station not answering | Dim amber |
 | Collar Pet arrives / nearby | Confetti / the same animation as on the collar, see [FRIEND.md](FRIEND.md) |
+
+## Warnings
+
+The normal animation keeps running, and the warning is blended over it: two flashes from the middle to both ends every four seconds. Paper low also shows while somebody uses the website, but not while something prints, because the printer needs the power. Any effect with its own colour works as a warning: where it is bright you see the warning, where it is dark the normal light.
 
 ## Why pin 26
 
